@@ -1,0 +1,108 @@
+---
+name: ios-expo
+description: Develop an Expo / React Native app from Linux against an iOS simulator on the shared Mac with outboard. Covers native dev-client builds through xcslot, caching them by native fingerprint, running Metro on Linux through an SSH reverse tunnel, and launching the app. Use for Expo apps with a dev client (CNG, `expo prebuild`).
+---
+
+# Expo on the shared Mac
+
+Split of work:
+- **Linux:** your worktree, `pnpm install`, Metro (`expo start`), and the native fingerprint.
+- **Mac, via outboard:** native dev-client builds (heavy lane, through xcslot) and the simulator.
+
+Rebuild natively only when the native fingerprint changes; JS changes go through Metro and live reload.
+
+Read `mac-build` first for lanes, `wait`, and the exit codes.
+
+## 1. Cache key (on Linux)
+
+```sh
+FP=$(pnpm --filter <mobile-pkg> exec fingerprint fingerprint:generate --platform ios | jq -r .hash)
+KEY="$FP-xcode27.2-Debug-arm64-sim"   # fingerprint + Xcode version + configuration + simulator arch
+```
+
+Use the repository's own `@expo/fingerprint`, so the hash matches what the build saw. Bump the Xcode part when the pinned Xcode changes.
+
+## 2. Look in the cache before building
+
+```sh
+CACHE=$(outboard --json sync | jq -r .repo_cache)    # per-repository dir on the Mac, shared by all worktrees
+outboard run --wait 2m -- test -d "$CACHE/expo-dev-client/$KEY"   # exit 0 = hit, skip the build
+```
+
+## 3. Build the dev client (only on a cache miss)
+
+xcslot mirrors only tracked, unignored files into its slot, so `node_modules` and `ios/` are produced *in the slot* by prepare steps. Put an `.xcslot.json` at the repo root, for example:
+
+```json
+{
+  "prepare": [
+    { "name": "install", "run": ["pnpm", "install", "--frozen-lockfile"],
+      "inputs": ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "patches/**", "apps/*/package.json", "packages/*/package.json"],
+      "outputs": [] },
+    { "name": "prebuild", "run": ["pnpm", "--filter", "<mobile-pkg>", "exec", "expo", "prebuild", "--platform", "ios"],
+      "inputs": ["pnpm-lock.yaml", "patches/**", "apps/mobile/package.json", "apps/mobile/app.config.ts", "apps/mobile/plugins/**", "apps/mobile/modules/**", "apps/mobile/targets/**"],
+      "outputs": ["ios"] }
+  ]
+}
+```
+
+**`outputs` gotcha (xcslot 0.1.8):** outputs are matched against directory *base names*, found by walking down from the repo root. The walk skips dot-folders and `node_modules`.
+- Write `"ios"`, never `"apps/mobile/ios"`, and never list `"node_modules"`. Use `[]`, and the step then skips whenever its inputs are unchanged.
+- A wrong output makes every build re-run the steps and recompile everything: about 2 min instead of about 15 s.
+- Steps run from the repo root, and once one step runs, every later step runs too.
+
+```sh
+outboard run --lane heavy --wait 45m -- xcslot xcodebuild --products-to build/dev-client \
+  -workspace apps/mobile/ios/<Name>.xcworkspace -scheme <Name> -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+outboard run --wait 5m --sh -- 'mkdir -p "$OUTBOARD_REPO_CACHE/expo-dev-client/'"$KEY"'" && cp -c -R build/dev-client/Debug-iphonesimulator/*.app "$OUTBOARD_REPO_CACHE/expo-dev-client/'"$KEY"'/"'
+```
+
+Measured on a real app (Dring):
+
+| Build | Time |
+| --- | --- |
+| Cold | about 3 min |
+| Warm rebuild | 14 s |
+| Fresh worktree, warm | 11 s |
+| After a prebuild input changed | about 2.5 min |
+
+Unsigned builds miss their entitlements, so keychain and app-group features log errors at runtime.
+
+## 4. Metro on Linux, reachable from the Mac
+
+Each worktree gets its own port (8081, 8082, …):
+
+```sh
+PORT=8081
+pnpm --filter <mobile-pkg> exec expo start --dev-client --port $PORT &        # without CI=1
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -R $PORT:localhost:$PORT codebox-macbook &
+outboard run --host --wait 1m -- curl -s http://localhost:$PORT/status          # packager-status:running
+```
+
+If the tunnel drops, the app does **not** reconnect by itself. Restart the tunnel, then relaunch the app (step 5).
+
+## 5. Install and launch in a simulator
+
+Use the simulator you were given. The simulator owner (T3 device host or Simlock) is still being decided, so don't boot extra simulators. Address it by UDID, never `booted`, since other agents share the Mac.
+
+```sh
+APP="$CACHE/expo-dev-client/$KEY/<Name>.app"
+outboard run --host --lane gui --wait 5m -- xcrun simctl install <udid> "$APP"
+outboard run --host --lane gui --wait 2m -- xcrun simctl launch --terminate-running-process <udid> <bundle-id> --initialUrl http://localhost:$PORT
+```
+
+Use `launch … --initialUrl`, not `simctl openurl <scheme>://expo-development-client/?url=…`. The URL route stops on an iOS "Open in …?" prompt that simctl cannot answer.
+
+To see the screen:
+
+```sh
+outboard run --lane gui --wait 1m -- xcrun simctl io <udid> screenshot build/shot.png   # written into your worktree's copy
+outboard pull build/shot.png /tmp/                                                       # then look at /tmp/shot.png
+```
+
+## Pitfalls
+
+- `git worktree add` does not copy ignored files (`.env`, `.xcconfig`). Copy what the build needs, and list it under `include` in `.outboard.json` so outboard syncs it.
+- `expo start` may rewrite a tracked `expo-env.d.ts`. That is harmless, but it leaves your worktree dirty.
+- One job per worktree at a time. `outboard run --wait …` queues behind the holder; without `--wait` you get `workspace_busy` (exit 75).

@@ -76,9 +76,8 @@ func (r Root) BuildEnv(j *JobRecord, secrets map[string]string) ([]string, error
 		// A persistent per-repository cache dir shared by all worktrees of
 		// the repo, e.g. CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target
 		// (Cargo locks it itself). Stable per repo, like xcslot's slots.
-		if m, err := ws.ReadMeta(); err == nil && m.RepoID != "" {
-			c := r.Path("cache", "repo", m.RepoID)
-			if os.MkdirAll(c, 0o700) == nil {
+		if m, err := ws.ReadMeta(); err == nil {
+			if c := r.RepoCache(m.RepoID); c != "" {
 				env["OUTBOARD_REPO_CACHE"] = c
 			}
 		}
@@ -270,4 +269,17 @@ func lookIn(name string, env []string) string {
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+// RepoCache returns (and creates) the per-repository cache dir, or "" for
+// repositories without commits.
+func (r Root) RepoCache(repoID string) string {
+	if repoID == "" {
+		return ""
+	}
+	c := r.Path("cache", "repo", repoID)
+	if os.MkdirAll(c, 0o700) != nil {
+		return ""
+	}
+	return c
 }

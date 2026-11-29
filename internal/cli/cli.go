@@ -337,12 +337,17 @@ func (a *app) cmdRun(ctx context.Context, args []string) int {
 		if spec.Xcode == "" {
 			spec.Xcode = rc.Xcode
 		}
-		syncRes, err = client.Sync(ctx, a.t, a.client, wt, rc, client.SyncOptions{Job: spec, SkipSync: *noSync})
+		opts := client.SyncOptions{Job: spec, SkipSync: *noSync}
+		syncRes, err = a.syncWaitingForLock(ctx, wt, rc, opts, *wait)
 		if err != nil {
 			return a.fail(err)
 		}
 		job = *syncRes.Job
 		syncRes.Job = nil // reported once, as "job"
+	}
+	if *follow || *wait > 0 {
+		// The result comes much later; say what was queued right away.
+		fmt.Fprintf(os.Stderr, "outboard: job %s queued in lane %s\n", job.ID, job.Lane)
 	}
 
 	if *follow {
@@ -668,4 +673,43 @@ func (a *app) cmdStatus(ctx context.Context, args []string) int {
 			fmt.Fprintln(a.out, "  no Xcode installed")
 		}
 	})
+}
+
+// syncWaitingForLock retries a sync+submit while another job of the same
+// worktree holds the lock, for up to `wait` (0: fail at once with
+// workspace_busy). It waits on the holding job rather than polling blindly.
+func (a *app) syncWaitingForLock(ctx context.Context, wt *client.Worktree, rc *client.RepoConfig, opts client.SyncOptions, wait time.Duration) (*client.SyncOutcome, error) {
+	deadline := time.Now().Add(wait)
+	announced := false
+	for {
+		res, err := client.Sync(ctx, a.t, a.client, wt, rc, opts)
+		var pe *proto.Error
+		if err == nil || wait <= 0 || !errors.As(err, &pe) || pe.Code != proto.ErrWorkspaceBusy {
+			return res, err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, err
+		}
+		holder := ""
+		if h, ok := pe.Details["holder"].(map[string]any); ok {
+			holder, _ = h["job_id"].(string)
+		}
+		if !announced {
+			fmt.Fprintf(os.Stderr, "outboard: worktree busy (job %s); waiting up to %s\n", holder, left.Round(time.Second))
+			announced = true
+		}
+		if holder != "" {
+			var j proto.JobInfo
+			if _, werr := client.Call(ctx, a.t, "wait", proto.Request{Job: holder, Timeout: int(left.Seconds()) + 1}, &j); werr != nil {
+				return nil, werr
+			}
+		} else {
+			select { // a sync is in progress; it holds the lock for seconds
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+	}
 }

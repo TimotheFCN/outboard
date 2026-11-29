@@ -170,8 +170,12 @@ type SyncCommit struct {
 
 // SyncResult is the final line of a sync session.
 type SyncResult struct {
-	Workspace string    `json:"workspace"` // key
-	Dir       string    `json:"dir"`       // absolute copy path on the Mac
+	Workspace string `json:"workspace"` // key
+	// RepoCache is a persistent per-repository directory on the Mac, shared
+	// by every worktree of the repo (e.g. cached Expo dev clients). Jobs see
+	// it as $OUTBOARD_REPO_CACHE.
+	RepoCache string    `json:"repo_cache,omitempty"`
+	Dir       string    `json:"dir"` // absolute copy path on the Mac
 	BaseTree  string    `json:"base_tree"`
 	Deleted   int       `json:"deleted"`
 	Files     int       `json:"files"`

@@ -153,7 +153,8 @@ func (s *server) sync(ctx context.Context, req *proto.SyncRequest) (*proto.SyncR
 	if err != nil {
 		return nil, err
 	}
-	res := &proto.SyncResult{Workspace: ws.Key, Dir: ws.Src(), Files: len(req.Files)}
+	res := &proto.SyncResult{Workspace: ws.Key, Dir: ws.Src(), Files: len(req.Files),
+		RepoCache: s.root.RepoCache(req.Workspace.RepoID)}
 	t0 := time.Now()
 	sess, err := ws.Lock().Acquire(ws.ClientID)
 	if err != nil {

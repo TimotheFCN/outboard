@@ -76,6 +76,32 @@ Command: `outboard run --lane heavy --wait 30m -- xcslot xcodebuild --products-t
 - `git worktree add` doesn't copy ignored files (e.g. `IceCubesApp.xcconfig`). The worktree creator has to (T3 worktree setup scripts); outboard then syncs them via `include`.
 - Login shell check over real `ssh host cmd`: bash 5.3, Homebrew tools first-class, bash 4+ features work, no rc noise.
 
+## Expo spike with Dring, spike 4 (2026-11-29, from codebox-01)
+
+Flow:
+1. Fingerprint computed on Linux.
+2. Dev client built through `outboard run --lane heavy -- xcslot xcodebuild`, with `.xcslot.json` prepare steps (`pnpm install`, `expo prebuild`) running in the slot.
+3. The `.app` cached under `$OUTBOARD_REPO_CACHE/expo-dev-client/<fingerprint>-xcode27.2-Debug-arm64-sim`.
+4. Metro on Linux, reached through `ssh -R <port>:localhost:<port>`.
+5. The app launched in a simulator.
+
+| Step | Time |
+| --- | --- |
+| Fingerprint (repo's own `@expo/fingerprint`) | 0.7 s |
+| Cold dev-client build (install 6 s, prebuild + pods ~75 s, xcodebuild 94 s) | 176 s |
+| Warm rebuild / fresh second worktree | **14 s / 11 s** |
+| A prebuild input changed | ~170 s (Xcode recompiles ~1000 files even though prebuild left 21497 of 21501 generated files unchanged) |
+| JS bundle served from Linux Metro / UI visible | 4.5 s / ~15 s |
+| Live reload of a string edit | ≤ 7 s, no native rebuild |
+
+Decisions and findings:
+- **Spike 4: `ssh -R` per worktree port works** (8081 and 8082 at once). The tunnel is a plain SSH feature, so no Tailscale ACL exception is needed. The dev client does **not** reconnect after the tunnel drops, so a managed `outboard forward <port>` with automatic reconnect is worth building. Until then, the skill restarts the tunnel and relaunches the app.
+- **xcslot `outputs` are matched by directory base name** while walking the tree, which skips dot-folders and `node_modules`. `"apps/mobile/ios"` and `"node_modules"` never match, so the steps re-ran and everything recompiled on every build (~2 min). Correct form: `"outputs": ["ios"]` and `[]` for install. xcslot's own Expo docs example has the same problem; worth an upstream issue.
+- Launch with `simctl launch --terminate-running-process <udid> <bundle> --initialUrl http://localhost:<port>`. `simctl openurl` with the dev-client URL stops on an iOS "Open in …?" prompt.
+- `CODE_SIGNING_ALLOWED=NO` drops entitlements, so keychain and app-group features log errors at runtime. Ad-hoc signing (`CODE_SIGN_IDENTITY=-`) is untested.
+- `git worktree add` doesn't copy ignored files, and `expo start` rewrites a tracked `expo-env.d.ts`. Both are repo hygiene, not outboard issues.
+- **outboard changes from this spike:** `run --wait` now queues behind the job holding the worktree, the job ID is printed as soon as the job is queued, and `sync` returns `repo_cache`. Still to do: `forward`, pruning of stale workspaces (Phase 2), and the simulator owner (spike 1).
+
 ## Simlock facts (for spike 1)
 
 [simlock](https://github.com/callstackincubator/simlock) 0.9.0: `npm i -g simlock` (Node ≥ 22.13).
@@ -95,7 +121,7 @@ Command: `outboard run --lane heavy --wait 30m -- xcslot xcodebuild --products-t
    - time xcslot reading from the per-worktree copy (target: warm rebuild under 15 s);
    - time Cargo with a shared `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target` against a fixed slot (target: under 20 s);
    - optional: build on a case-sensitive APFS volume with Xcode, CocoaPods and Cargo.
-4. **Expo Metro:** `ssh -R` against a Tailscale ACL exception, with two worktrees on separate ports. This decides whether `outboard forward` exists.
+4. ~~**Expo Metro**~~: done (see above): `ssh -R` per worktree port; `outboard forward` with auto-reconnect planned.
 
 The Linux side can be exercised as soon as a Linux host can SSH to the `agent` account. Copy `dist/linux-*/` there, set `{"host": "agent@codebox-macbook"}` in `~/.config/outboard/config.json`, and run `outboard status`.
 

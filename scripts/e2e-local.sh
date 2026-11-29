@@ -47,6 +47,12 @@ pgrep -f 'sleep 4[12]' >/dev/null && fail "process group survived cancel"
 "$B" run --wait 20s -- true >/dev/null || fail "lock not released by cancel"
 pass "cancel kills the process group and releases the lock"
 
+"$B" --json run --lane heavy -- sleep 3 >/dev/null
+out=$("$B" --json run --wait 60s -- true 2>/dev/null) || fail "run --wait did not wait for the busy worktree"
+[ "$(jq -r .job.state <<<"$out")" = succeeded ] || fail "waited run state: $out"
+[ -n "$(jq -r '.sync.repo_cache // empty' <<<"$out")" ] || fail "repo_cache missing from sync result"
+pass "run --wait queues behind the job holding the worktree"
+
 git mv sub/b.txt sub/c.txt; echo more >> a.txt
 [ "$("$B" --json sync | jq .deleted)" = 1 ] || fail "rename did not delete old path"
 pass "tracked deletions/renames propagate"
