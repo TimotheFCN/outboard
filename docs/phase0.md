@@ -102,6 +102,38 @@ Decisions and findings:
 - `git worktree add` doesn't copy ignored files, and `expo start` rewrites a tracked `expo-env.d.ts`. Both are repo hygiene, not outboard issues.
 - **outboard changes from this spike:** `run --wait` now queues behind the job holding the worktree, the job ID is printed as soon as the job is queued, and `sync` returns `repo_cache`. Still to do: `forward`, pruning of stale workspaces (Phase 2), and the simulator owner (spike 1).
 
+## Spike 1, part A: Simlock as simulator owner (2026-11-29, from codebox-01)
+
+Setup on the Mac:
+- `npm i -g simlock` (0.9.0, under mise's Node 24) and `simlock daemon install` (LaunchAgent `com.callstack.simlock.worker`).
+- Config: `capacity.strategy=fixed`, `capacity.config.maxRunning=2`, `warmPool.enabled=false`, `update.check=false`.
+- Exposed tailnet-only with `tailscale serve --bg --https=4701 http://127.0.0.1:4701`, at `https://codebox-macbook.bearded-godzilla.ts.net:4701`.
+- An agent token for codebox-01's T3 is in `~/.outboard-secrets/simlock-t3-codebox-01.json` (0600).
+
+| Check over the tailnet API | Result |
+| --- | --- |
+| Lease (cold boot, warm pool off) | 36–48 s; every other call 0.5–1.3 s |
+| Two agents, one token | Each gets a device: the per-requester limit is keyed on the agent session, not the token. The third request gets `NO_CAPACITY` (7 s, slow for `--no-wait`) |
+| Driving isolation | `simctl` naming another lease's UDID is refused |
+| Release isolation | **Weak**: any holder of the same token can release a sibling's lease (the owner is the token) |
+| Install | **`simlock simctl install <Mac path to .app>` works**, about 1 s warm. Builds already live on the Mac, so **no `.app` transfer to Linux is needed**, contrary to the brief's assumption. An uploaded `.ipa` (`files put`) also installs; a plain zip doesn't |
+| Wipe on release | Devices deleted, lease folder removed, nothing left in the default simctl set |
+| Plain `xcrun simctl` in outboard's gui lane | Cannot see leased devices without `--set "$SIMLOCK_IOS_DEVICE_SET"`. Agents should go through `simlock simctl` |
+
+**Provisional recommendation: Simlock as the single simulator owner**, pending part B:
+- It enforces the memory budget (`maxRunning: 2`), which the brief worried the Device panel would bypass.
+- It gives real per-session leases with wipe-on-release.
+- Installs come straight from the Mac build output.
+
+Watch-outs:
+- T3's Simlock integration is labelled alpha.
+- Cold boots take ~40 s; a warm pool of 1 is a possible later tweak, trading ~1.5 GB RAM.
+- Release isolation is per token, so file upstream or use one token per environment.
+
+**Part B (pending):** the T3 SSH device host on codebox-01, and T3's own Simlock host integration. Both need the T3 settings UI, a human step.
+
+Also found: two iOS 27.2 simulator runtimes are installed (24B8117 and the 24B91016s seed, 15.5 GB together). Deleting the seed (`xcrun simctl runtime delete <id>`) would free about 7.7 GB.
+
 ## Simlock facts (for spike 1)
 
 [simlock](https://github.com/callstackincubator/simlock) 0.9.0: `npm i -g simlock` (Node ≥ 22.13).
@@ -114,7 +146,7 @@ Decisions and findings:
 
 ## Remaining spikes (need the human and/or Linux hosts)
 
-1. **Simulator owner (needs Xcode + two Linux T3 environments, 1 day).** Compare the T3 SSH device host with Simlock (behind `tailscale serve`). Record streaming quality, input, `.app` install path, two agents in parallel, and cold-reboot recovery. Decide which one owns simulators, then write the decision here; artifact transfer rules follow from it.
+1. **Simulator owner (part A done, see above; part B needs the T3 UI).** Compare the T3 SSH device host with Simlock (behind `tailscale serve`). Record streaming quality, input, `.app` install path, two agents in parallel, and cold-reboot recovery. Decide which one owns simulators, then write the decision here; artifact transfer rules follow from it.
 2. **Spike 2 completion (TCC):** described above.
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
