@@ -44,6 +44,11 @@ func (r Root) BuildEnv(j *JobRecord, secrets map[string]string) ([]string, error
 		user = filepath.Base(home)
 	}
 	path := append([]string{}, CuratedPath...)
+	// mise shims resolve per-project tool versions (.node-version, pnpm via
+	// corepack + packageManager) from the job's working directory.
+	if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {
+		path = append([]string{shims}, path...)
+	}
 	tmp := r.Path("tmp")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return nil, err
@@ -61,6 +66,10 @@ func (r Root) BuildEnv(j *JobRecord, secrets map[string]string) ([]string, error
 		"OUTBOARD_ROOT": r.Dir,
 		"OUTBOARD_LANE": j.Spec.Lane,
 		"NO_COLOR":      "1",
+		// Jobs have no terminal: tell tools not to prompt (pnpm, expo,
+		// corepack) instead of hanging until cancelled.
+		"CI":                              "1",
+		"COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
 	}
 	if j.WSDir != "" {
 		ws := Workspace{Root: r, Dir: j.WSDir}
@@ -256,4 +265,9 @@ func lookIn(name string, env []string) string {
 		}
 	}
 	return ""
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
 }

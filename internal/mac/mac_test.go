@@ -46,7 +46,7 @@ func TestBuildEnvIsCurated(t *testing.T) {
 			t.Errorf("%s leaked into job env", bad)
 		}
 	}
-	for _, want := range []string{"PATH=/opt/homebrew/bin:", "FOO=bar", "TOKEN=t", "OUTBOARD_LANE=heavy"} {
+	for _, want := range []string{"/opt/homebrew/bin:/opt/homebrew/sbin:", "FOO=bar", "TOKEN=t", "OUTBOARD_LANE=heavy"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %s in\n%s", want, s)
 		}

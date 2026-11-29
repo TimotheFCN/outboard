@@ -29,7 +29,7 @@ pass "sync respects .gitignore and skips escaping symlinks"
 out=$("$B" run --wait 30s -- sh -c 'ls -A; env')
 grep -q '^\.env$' <<<"$out" && fail ".env was synced"
 grep -q '^SSH_' <<<"$out" && fail "SSH env leaked into job"
-grep -q '^PATH=/opt/homebrew/bin:' <<<"$out" || fail "curated PATH missing"
+grep -q '^PATH=.*/opt/homebrew/bin:' <<<"$out" || fail "curated PATH missing"
 pass "jobs get a curated env and no ignored files"
 
 SECRET_TOKEN=s3cr3t-e2e "$B" run --secret-env SECRET_TOKEN --wait 30s -- sh -c 'test "${#SECRET_TOKEN}" = 10' >/dev/null || fail "secret not delivered"
