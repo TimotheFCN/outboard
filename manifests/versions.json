@@ -1,0 +1,13 @@
+{
+  "_comment": "Versions validated on the target Mac (codebox-macbook, macOS 27.2.1, M4 Pro 24 GB). doctor reports drift; it never upgrades.",
+  "pueue": "4.0.5",
+  "rsync": "3.5.2",
+  "xcslot": "0.1.8",
+  "batt": "0.10.0",
+  "bash": "5.3.20",
+  "mise": "2026.11.14",
+  "cocoapods": "1.17.0",
+  "xcode": "27.2 (App Store install, 2026-11-29)",
+  "go_build": "1.27.4",
+  "tcc_holders": ["pueued"]
+}

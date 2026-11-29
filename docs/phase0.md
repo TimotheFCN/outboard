@@ -1,0 +1,104 @@
+# Phase 0: real-Mac validation
+
+Target host: `codebox-macbook`, a Mac16,8 (M4 Pro, 24 GB) on macOS 27.2.1. It boots from an external 1 TB APFS volume; the internal disk holds the personal "Macintosh HD", which must never be touched. Linux nodes on the tailnet: `codebox-01`, `codebox-laptop`, `aelita`.
+
+## Host baseline (2026-11-29)
+
+| Check | Observed | Action |
+| --- | --- | --- |
+| FileVault | Off | Matches the unattended-reboot decision |
+| GUI session | Aqua (logged in) | pueued must run as a LaunchAgent here |
+| Sleep | `sleep 0`, `SleepDisabled 1`, `displaysleep 10` | doctor: verify lid-closed rendering with a real screenshot |
+| Battery | Was held at 100%; health 91% of design capacity | **Done:** batt 0.10.0 runs as a root service, limit 80% (native macOS charge limit) |
+| Xcode | Xcode 27.2 installing from the App Store | When done: `sudo xcodebuild -license accept`, `sudo xcodebuild -runFirstLaunch`, `sudo xcode-select -s /Applications/Xcode.app`. Later versions go side by side via xcodes |
+| Updates | App Store `AutoUpdate` was **on** (it would update Xcode under running builds); macOS auto-download on | **Done:** App Store auto-update off, macOS automatic download off (macOS auto-install was already off; security data updates untouched) |
+| Apple ID | The owner's personal Apple ID is signed in to the **App Store only** (Media & Purchases) to download Xcode; iCloud is not signed in | Sign out of the App Store once Xcode finishes installing. Never sign the agent account in to iCloud: FileVault is off, the account auto-logs in, and agents have a shell, so iCloud Drive, Keychain sync and Messages would be readable. Later Xcode versions: download the `.xip` elsewhere and `xcodes install --path`, or sign in briefly and sign out again |
+| Shell | Login shell was `/bin/zsh`; `/bin/bash` is 3.2 | **Done:** Homebrew bash 5.3 added to `/etc/shells`, `chsh` for `agent`. `~/.bashrc` carries the PATH from `~/.zshenv` (silent, so non-interactive `ssh host cmd` works) and `~/.bash_profile` sources it. Jobs and `--sh` use bash 5 too. Setup must reproduce this |
+| Agent account | `agent` is in group `admin` | **Accepted** (owner's decision, 2026-11-29): this Mac is dedicated; the admin/agent split from the brief is not enforced. Passwordless sudo works for setup steps |
+| rsync | `/usr/bin/rsync` = openrsync | Homebrew rsync 3.5.2 installed; outboard always uses it |
+| Tailscale | Homebrew `tailscale` formula | Brief wants a system-daemon `tailscaled`; verify pre-login reachability after a cold boot |
+| sshd | Running | Linux nodes will reach it via Tailscale |
+
+## Spike 2: pueued, env, secrets, TCC (partly done)
+
+Run against an isolated pueued (separate config, data dir and socket):
+
+- **pueue persists the caller's environment and full argv in `state.json`.** Confirmed with a secret passed as an env var and another passed in argv: both landed in `state.json` and in the task log. → Every job goes through `outboard mac exec --job <id>` with a scrubbed `pueue add` env. Secrets are passed via a 0600 file the wrapper unlinks. Verified end to end by `scripts/e2e-local.sh`.
+- **Unix socket paths are capped at 104 bytes on macOS.** pueued fails with `path must be shorter than SUN_LEN` for long roots. → The socket lives at `<root>/run/pueue.sock`, and setup refuses roots whose socket path exceeds 100 bytes.
+- **`pueued --daemonize` keeps inherited stdio open**, so a caller waiting on its output hangs forever. → Point stdio at a log file.
+- **pueue spawns each task in its own process group (pgid = the task's `sh`) and `pueue kill` kills the whole group.** → The wrapper stays in that group and cancel signals it (SIGTERM, then pueue's SIGKILL). Background children die too (checked).
+- pueue 4.0.5 JSON shapes: `{"Queued":{..}}`, `{"Running":{..}}`, `{"Done":{"result":"Success"|"Killed"|{"Failed":n}}}`, `"Locked"`. These are captured as test fixtures.
+- **Screenshot from a pueued started outside a LaunchAgent fails** (`could not create image from display`). Expected: Screen Recording isn't granted yet. **Still to do:** install pueued as a LaunchAgent, grant Screen Recording to it, take a screenshot through a job, cold-reboot, and repeat. Then upgrade pueue and check whether the grant survives. The brief expects a re-grant.
+
+## xcslot seam (done)
+
+xcslot 0.1.8 (`brew install ertembiyik/tap/xcslot`) finds the repository through git's common dir, mirrors tracked + unignored + `sync.includeIgnored` files and `HEAD`/index into a fixed-path slot, and copies files the build wrote back into the worktree.
+
+- outboard copies are now **linked worktrees of `repos/<root-commit>.git`**, so xcslot treats every copy of a repo (any worktree, any Linux host) as one repository with shared slots.
+- Measured on a SwiftPM package: fresh worktree, `outboard run --lane heavy --wait 5m -- xcslot run -- swift build` took 28.5 s cold, then **2.2 s** for a never-built second worktree (sync + queue + warm build).
+- Xcode hashes the environment into its build plan, and xcslot only strips agent/terminal variables. → The outboard job env is now identical across jobs: no job ID, shared TMPDIR, no per-workspace vars.
+- Defaults: 3 slots per repository, `maxConcurrent` 3. **Setup should write `~/.config/xcslot/config.json` with `maxConcurrent: 1`** to match `heavy=1` on 24 GB.
+- Still to measure once Xcode is ready: a real iOS app (Dossard Club) against the < 15 s target.
+
+## Linux → Mac end to end (2026-11-29, from codebox-01)
+
+codebox-01 (Ubuntu 26.04, x86_64, rsync 3.4.1, OpenSSH 10.2) reaches `agent@codebox-macbook` with a dedicated key (`~/.ssh/outboard_ed25519`). On the Mac that key is restricted to `from="100.71.70.75"`, with agent and X11 forwarding off; port forwarding stays allowed for Metro. The Mac's host key was verified by fingerprint. The test ran against an isolated root, `/tmp/ob-linux`.
+
+All 12 checks passed: auto-install of the Mac binary, sync (`.env` not synced), run, secrets not persisted, a job surviving an SSH master kill, busy (exit 75) and cancel (143), three-way patch and conflict refusal, artifact pull, xcslot warm builds, and offline fail-fast (exit 69 in 5.0 s).
+
+| Measurement | Result |
+| --- | --- |
+| `status` round trip | 0.70 s |
+| `run --wait` of a trivial command | 1.4 s |
+| SwiftPM via xcslot, cold → fresh second worktree | 12.7 s → **2.5 s** wall |
+| Dossard Club sync (4413 files, 61 MB): first / no-op / fresh seeded worktree | 3.8 s / **0.59 s** / 2.6 s |
+
+Findings:
+- **Bug, fixed:** with SSH multiplexing the mux client hands its stdio to the master, so a killed client never saw EOF, and `wait` ignored SIGTERM until the job ended. Now our pipe ends are closed when the context is cancelled, `exec.Cmd.WaitDelay` bounds the wait, the result is a clean `interrupted` error (exit 130), and the Mac-side op stops when the client's stdin closes.
+- **Seeding saves little for a fresh Linux worktree.** git stamps every file with a new mtime, so rsync still sends all files: 1.41 s vs 1.46 s. The gain came from the warm index (snapshot 0.5 s vs 2.1 s). That's fine for Xcode, because xcslot compares content. A possible follow-up is `--checksum` on seeded first syncs.
+- **One SwiftPM build was cold** (10 s) right after a 0.8 s one. Its xcslot log shows re-planning, and the linker warnings switched toolchain paths between runs, so Xcode was most likely finishing its install. Re-measure once `xcode-select` points at Xcode.
+- **Dossard Club has no iOS/Xcode project** (a Bun monorepo: web, Rust, workers, ESP32 firmware). The < 15 s iOS target needs another app.
+- The worktree lock covers jobs in every lane, so a long `light` job blocks other runs in the same worktree. That's by design (single writer); a lock-free read-only mode can be added if this hurts in practice.
+
+## Native iOS warm builds (2026-11-29, from codebox-01, Xcode 27.2)
+
+Command: `outboard run --lane heavy --wait 30m -- xcslot xcodebuild --products-to build/Products -scheme <S> -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`. Wall times are measured from Linux and include sync and queueing.
+
+| App | Cold | No-change | **Fresh worktree** | One-file edit |
+| --- | --- | --- | --- | --- |
+| CountriesSwiftUI (small, 76 files) | 12.7 s | 2.4 s | **2.5 s** | 2.5 s |
+| IceCubesApp (77 targets, 4 extensions; xcslot's own benchmark) | 82 s | 10.7 s | **10.4 s** | 12.7 s |
+
+- **Phase 1 iOS gate (< 15 s warm fresh-worktree rebuild): met**, though with only about 5 s of margin on IceCubes. Its no-change floor is about 9 s of Xcode's own work: package resolution, building the description for 77 targets, and validating the extensions.
+- `generic/platform=iOS Simulator` compiles arm64 **and** x86_64. A concrete simulator destination or `ARCHS=arm64` should cut cold and edit builds.
+- Pulling the built `.app` back to Linux: 5.1 MB in 0.29 s.
+- `git worktree add` doesn't copy ignored files (e.g. `IceCubesApp.xcconfig`). The worktree creator has to (T3 worktree setup scripts); outboard then syncs them via `include`.
+- Login shell check over real `ssh host cmd`: bash 5.3, Homebrew tools first-class, bash 4+ features work, no rc noise.
+
+## Simlock facts (for spike 1)
+
+[simlock](https://github.com/callstackincubator/simlock) 0.9.0: `npm i -g simlock` (Node ≥ 22.13).
+- **Daemon:** `simlock daemon install` creates the LaunchAgent `com.callstack.simlock.worker` in the GUI session. State lives in `~/.simlock`.
+- **HTTP API:** on `127.0.0.1:4701`, with no TLS of its own. Remote clients need `--url https://…` plus a token (`simlock token create --role agent`); this is where `tailscale serve` fits.
+- **Leases:** `simlock lease --platform ios --device "iPhone 16" [--ttl] [--detach]` returns the UDID. The default TTL is 15 min, max 4 h, one lease per requester. Release wipes the device.
+- **App installs:** paths on the worker. Remote clients upload with `simlock files put`, then run `simlock simctl install`. That could avoid pulling `.app` builds back to Linux; to verify.
+- **Capacity:** the default strategy is `resource`; `fixed` with `capacity.config.maxRunning: 2` matches the brief. The warm pool is on by default (`warmPool.enabled`), and the brief wants it off.
+- **Streaming** (`capabilities.stream.enabled`) is off by default. `update.check` defaults to true.
+
+## Remaining spikes (need the human and/or Linux hosts)
+
+1. **Simulator owner (needs Xcode + two Linux T3 environments, 1 day).** Compare the T3 SSH device host with Simlock (behind `tailscale serve`). Record streaming quality, input, `.app` install path, two agents in parallel, and cold-reboot recovery. Decide which one owns simulators, then write the decision here; artifact transfer rules follow from it.
+2. **Spike 2 completion (TCC):** described above.
+3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
+   - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
+   - time xcslot reading from the per-worktree copy (target: warm rebuild under 15 s);
+   - time Cargo with a shared `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target` against a fixed slot (target: under 20 s);
+   - optional: build on a case-sensitive APFS volume with Xcode, CocoaPods and Cargo.
+4. **Expo Metro:** `ssh -R` against a Tailscale ACL exception, with two worktrees on separate ports. This decides whether `outboard forward` exists.
+
+The Linux side can be exercised as soon as a Linux host can SSH to the `agent` account. Copy `dist/linux-*/` there, set `{"host": "agent@codebox-macbook"}` in `~/.config/outboard/config.json`, and run `outboard status`.
+
+## Open items for the human
+
+- Test beds on codebox-01: `~/outboard-testbeds/{countries,icecubes}` (native iOS) and `~/projects/sipdoorbell` (Dring, Expo; next spike). Mac has mise + CocoaPods for it.
+- **Sign out of the App Store** once Xcode finishes, then `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch && sudo xcode-select -s /Applications/Xcode.app`.

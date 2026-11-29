@@ -1,0 +1,671 @@
+// Package cli implements the agent-facing command surface. It stays small
+// on purpose: transport, workspaces, lanes, job lifecycle, retrieval. It
+// never mirrors flags of the tools it runs (xcodebuild, simctl, peekaboo...).
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"outboard/internal/client"
+	"outboard/internal/locks"
+	"outboard/internal/mac"
+	"outboard/internal/proto"
+	"outboard/internal/pull"
+)
+
+// Exit codes agents can branch on (details are always in --json output).
+const (
+	ExitOK          = 0
+	ExitFailed      = 1  // command error, or the job failed
+	ExitUsage       = 2  // bad invocation
+	ExitStillActive = 3  // wait timed out; job still queued/running
+	ExitUnreachable = 69 // Mac offline: do not retry
+	ExitBusy        = 75 // worktree locked by another job
+	ExitInterrupted = 130
+)
+
+const usage = `outboard: run Mac work from Linux (transport, lanes, job lifecycle)
+
+Workspace & execution
+  sync                         mirror this worktree to its copy on the Mac
+  run [flags] -- CMD [ARGS]    sync, then queue CMD in a lane; prints the job
+Jobs
+  jobs                         list jobs (this client by default; --all)
+  logs JOB [--tail N|--full|--follow]
+  wait JOB [--timeout 10m]     exit 0 succeeded, 1 failed, 3 still running
+  cancel JOB                   stop the job (process group) and free the lock
+Retrieval
+  pull PATH [DEST]             fetch a build output from this worktree's copy
+  pull --patch [--from DIR]    3-way apply Mac-side source changes; refuses on conflict
+Host
+  status                       lanes, locks, disk, memory, Xcodes
+  install-remote               upload the Mac binary matching this version
+  version
+
+Global flags: --json (or OUTBOARD_JSON=1) for machine-readable output.
+Lanes: heavy (1: builds, VMs later), light (4: quick tasks), gui (1: Safari, screenshots).
+`
+
+type app struct {
+	json   bool
+	out    io.Writer
+	cfg    *client.Config
+	t      client.Transport
+	client string
+}
+
+// Main runs the CLI and returns the process exit code.
+func Main(args []string) int {
+	if len(args) > 0 && args[0] == "mac" {
+		return macMain(args[1:])
+	}
+	a := &app{out: os.Stdout, json: os.Getenv("OUTBOARD_JSON") == "1"}
+	var rest []string
+	for i, x := range args {
+		if x == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if x == "--json" {
+			a.json = true
+			continue
+		}
+		rest = append(rest, x)
+	}
+	if len(rest) == 0 || rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help" {
+		fmt.Fprint(os.Stderr, usage)
+		if len(rest) == 0 {
+			return ExitUsage
+		}
+		return ExitOK
+	}
+	cmd, rest := rest[0], rest[1:]
+	if cmd == "version" || cmd == "--version" || cmd == "-V" {
+		return a.emit(map[string]any{"version": proto.Version, "layout": proto.LayoutVersion}, nil)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var err error
+	if a.cfg, err = client.LoadConfig(); err != nil {
+		return a.fail(proto.Errorf(proto.ErrBadRequest, "%v", err))
+	}
+	a.t = client.NewTransport(a.cfg)
+	if a.client, err = a.cfg.ClientID(); err != nil {
+		return a.fail(err)
+	}
+	switch cmd {
+	case "sync":
+		return a.cmdSync(ctx, rest)
+	case "run":
+		return a.cmdRun(ctx, rest)
+	case "jobs":
+		return a.cmdJobs(ctx, rest)
+	case "logs":
+		return a.cmdLogs(ctx, rest)
+	case "wait":
+		return a.cmdWait(ctx, rest)
+	case "cancel":
+		return a.cmdCancel(ctx, rest)
+	case "pull":
+		return a.cmdPull(ctx, rest)
+	case "status":
+		return a.cmdStatus(ctx, rest)
+	case "install-remote":
+		if err := client.AutoInstall(ctx, a.t); err != nil {
+			return a.fail(err)
+		}
+		var h proto.Hello
+		c, err := client.Dial(ctx, a.t, "hello")
+		if err != nil {
+			return a.fail(err)
+		}
+		h = c.Hello
+		c.Close()
+		return a.emit(h, func() { fmt.Fprintf(a.out, "installed outboard %s on %s (%s)\n", h.Version, a.t.Describe(), h.Root) })
+	case "setup", "doctor", "prune":
+		return a.fail(&proto.Error{Code: proto.ErrBadRequest, Message: cmd + " is not implemented yet (Phase 2)",
+			Hint: "see docs/phase0.md for the manual host checklist"})
+	}
+	fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usage)
+	return ExitUsage
+}
+
+func macMain(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: outboard mac <op>")
+		return ExitUsage
+	}
+	if args[0] == "exec" {
+		fs := flag.NewFlagSet("exec", flag.ContinueOnError)
+		job := fs.String("job", "", "job id")
+		if fs.Parse(args[1:]) != nil || *job == "" {
+			return ExitUsage
+		}
+		root, err := mac.Open(mac.DefaultRootDir())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "outboard exec:", err)
+			return 127
+		}
+		return root.Exec(*job)
+	}
+	if args[0] == "init-dev" {
+		return initDev(args[1:])
+	}
+	return mac.Serve(args[0], os.Stdin, os.Stdout)
+}
+
+// emit prints v as JSON, or calls human for text output.
+func (a *app) emit(v any, human func()) int {
+	if a.json || human == nil {
+		enc := json.NewEncoder(a.out)
+		enc.SetIndent("", "  ")
+		enc.Encode(v)
+	} else {
+		human()
+	}
+	return ExitOK
+}
+
+func (a *app) fail(err error) int {
+	var pe *proto.Error
+	if !errors.As(err, &pe) {
+		var be *locks.BusyError
+		if errors.As(err, &be) {
+			pe = &proto.Error{Code: proto.ErrWorkspaceBusy, Message: be.Error(), Retry: true}
+		} else {
+			pe = &proto.Error{Code: proto.ErrInternal, Message: err.Error()}
+		}
+	}
+	if a.json {
+		json.NewEncoder(a.out).Encode(map[string]any{"error": pe})
+	} else {
+		fmt.Fprintln(os.Stderr, "outboard:", pe.Error())
+	}
+	switch pe.Code {
+	case proto.ErrUnreachable:
+		return ExitUnreachable
+	case proto.ErrWorkspaceBusy:
+		return ExitBusy
+	case proto.ErrBadRequest:
+		return ExitUsage
+	case proto.ErrInterrupted:
+		return ExitInterrupted
+	}
+	return ExitFailed
+}
+
+func (a *app) worktree(path string) (*client.Worktree, *client.RepoConfig, error) {
+	if path == "" {
+		path, _ = os.Getwd()
+	}
+	wt, err := client.FindWorktree(path)
+	if err != nil {
+		return nil, nil, proto.Errorf(proto.ErrBadRequest, "%v", err)
+	}
+	rc, err := client.LoadRepoConfig(wt.Root)
+	if err != nil {
+		return nil, nil, proto.Errorf(proto.ErrBadRequest, "%v", err)
+	}
+	return wt, rc, nil
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func newFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	return fs
+}
+
+func (a *app) cmdSync(ctx context.Context, args []string) int {
+	fs := newFlags("sync")
+	path := fs.String("C", "", "worktree (default: current directory)")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	wt, rc, err := a.worktree(*path)
+	if err != nil {
+		return a.fail(err)
+	}
+	res, err := client.Sync(ctx, a.t, a.client, wt, rc, client.SyncOptions{})
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(res, func() { a.printSync(res) })
+}
+
+func (a *app) printSync(r *client.SyncOutcome) {
+	seed := ""
+	if r.Seeded != "" {
+		seed = ", seeded from " + r.Seeded
+	}
+	files := "files"
+	if r.Files == 1 {
+		files = "file"
+	}
+	fmt.Fprintf(a.out, "synced %d %s (%d transferred, %d deleted%s) in %dms -> %s\n",
+		r.Files, files, r.Transferred, r.Deleted, seed, r.Timing.Total, r.Dir)
+	for _, s := range r.Skipped {
+		fmt.Fprintf(a.out, "  skipped %s: %s\n", s.Path, s.Reason)
+	}
+}
+
+func (a *app) cmdRun(ctx context.Context, args []string) int {
+	fs := newFlags("run")
+	lane := fs.String("lane", "", "heavy | light | gui (default: repo config, else light)")
+	path := fs.String("C", "", "worktree (default: current directory)")
+	noSync := fs.Bool("no-sync", false, "do not transfer; run against the copy as last synced")
+	host := fs.Bool("host", false, "host-level command: no worktree, no lock, runs in the Mac home")
+	xcode := fs.String("xcode", "", "Xcode version for DEVELOPER_DIR (default: repo config)")
+	cwd := fs.String("cwd", "", "working directory relative to the worktree root")
+	label := fs.String("label", "", "free-form label")
+	sh := fs.Bool("sh", false, "treat the command as one bash script (bash -c; Homebrew bash 5 on the Mac)")
+	wait := fs.Duration("wait", 0, "wait up to this long, then print the log tail and exit with the job's code")
+	follow := fs.Bool("follow", false, "stream output until the job ends and exit with its code")
+	var envs, secretEnvs, metas multi
+	fs.Var(&envs, "env", "K=V for the job (repeatable; not for secrets)")
+	fs.Var(&secretEnvs, "secret-env", "NAME: pass $NAME from this environment as a secret (repeatable)")
+	fs.Var(&metas, "meta", "k=v metadata recorded with the job (not exported: the env stays identical across jobs so warm Xcode builds do not re-plan)")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	argv := fs.Args()
+	if len(argv) > 0 && argv[0] == "--" {
+		argv = argv[1:]
+	}
+	if len(argv) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: outboard run [flags] -- CMD [ARGS...]")
+		return ExitUsage
+	}
+	if *sh && len(argv) > 1 {
+		argv = []string{strings.Join(argv, " ")}
+	}
+	spec := &proto.JobSpec{Lane: *lane, Argv: argv, Shell: *sh, Cwd: *cwd, Xcode: *xcode, Label: *label}
+	var err error
+	if spec.Env, err = kv(envs); err != nil {
+		return a.fail(err)
+	}
+	if spec.Meta, err = kv(metas); err != nil {
+		return a.fail(err)
+	}
+	for _, name := range secretEnvs {
+		v, ok := os.LookupEnv(name)
+		if !ok {
+			return a.fail(proto.Errorf(proto.ErrBadRequest, "--secret-env %s: not set in this environment", name))
+		}
+		if spec.Secrets == nil {
+			spec.Secrets = map[string]string{}
+		}
+		spec.Secrets[name] = v
+	}
+
+	var job proto.JobInfo
+	var syncRes *client.SyncOutcome
+	if *host {
+		if spec.Lane == "" {
+			spec.Lane = proto.LaneLight
+		}
+		if _, err := client.Call(ctx, a.t, "run", proto.Request{Spec: spec}, &job); err != nil {
+			return a.fail(err)
+		}
+	} else {
+		wt, rc, err := a.worktree(*path)
+		if err != nil {
+			return a.fail(err)
+		}
+		if spec.Lane == "" {
+			spec.Lane = rc.Lane
+		}
+		if spec.Lane == "" {
+			spec.Lane = proto.LaneLight
+		}
+		if spec.Xcode == "" {
+			spec.Xcode = rc.Xcode
+		}
+		syncRes, err = client.Sync(ctx, a.t, a.client, wt, rc, client.SyncOptions{Job: spec, SkipSync: *noSync})
+		if err != nil {
+			return a.fail(err)
+		}
+		job = *syncRes.Job
+		syncRes.Job = nil // reported once, as "job"
+	}
+
+	if *follow {
+		return a.follow(ctx, job)
+	}
+	if *wait > 0 {
+		return a.waitAndReport(ctx, job.ID, *wait, syncRes, true)
+	}
+	out := map[string]any{"job": job}
+	if syncRes != nil {
+		out["sync"] = syncRes
+	}
+	return a.emit(out, func() {
+		if syncRes != nil {
+			a.printSync(syncRes)
+		}
+		fmt.Fprintf(a.out, "job %s queued in lane %s (%s)\n  outboard wait %s   outboard logs %s\n", job.ID, job.Lane, job.State, job.ID, job.ID)
+	})
+}
+
+func kv(list []string) (map[string]string, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	m := map[string]string{}
+	for _, e := range list {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || k == "" {
+			return nil, proto.Errorf(proto.ErrBadRequest, "expected K=V, got %q", e)
+		}
+		m[k] = v
+	}
+	return m, nil
+}
+
+// jobExit maps a terminal job onto the CLI exit code.
+func jobExit(j proto.JobInfo) int {
+	switch {
+	case j.State == proto.StateSucceeded:
+		return ExitOK
+	case !j.State.Terminal():
+		return ExitStillActive
+	}
+	return ExitFailed
+}
+
+func (a *app) waitAndReport(ctx context.Context, id string, timeout time.Duration, syncRes *client.SyncOutcome, showLog bool) int {
+	var job proto.JobInfo
+	if _, err := client.Call(ctx, a.t, "wait", proto.Request{Job: id, Timeout: int(timeout.Seconds())}, &job); err != nil {
+		return a.fail(err)
+	}
+	var logs mac.LogResult
+	client.Call(ctx, a.t, "logs", proto.Request{Job: id, Lines: 80}, &logs)
+	out := map[string]any{"job": job, "log_tail": logs.Output}
+	if syncRes != nil {
+		out["sync"] = syncRes
+	}
+	a.emit(out, func() {
+		if !showLog {
+			logs.Output = ""
+		}
+		fmt.Fprint(a.out, logs.Output)
+		if !strings.HasSuffix(logs.Output, "\n") && logs.Output != "" {
+			fmt.Fprintln(a.out)
+		}
+		fmt.Fprintf(a.out, "job %s: %s%s\n", job.ID, job.State, exitSuffix(job))
+	})
+	return jobExit(job)
+}
+
+func exitSuffix(j proto.JobInfo) string {
+	if j.ExitCode != nil {
+		return fmt.Sprintf(" (exit %d)", *j.ExitCode)
+	}
+	return ""
+}
+
+func (a *app) follow(ctx context.Context, job proto.JobInfo) int {
+	c, err := client.Dial(ctx, a.t, "follow")
+	if err != nil {
+		return a.fail(err)
+	}
+	c.Send(proto.Request{Op: "follow", Job: job.ID})
+	c.Stream(os.Stdout)
+	c.Close()
+	return a.waitAndReport(ctx, job.ID, 30*time.Second, nil, false)
+}
+
+func (a *app) cmdJobs(ctx context.Context, args []string) int {
+	fs := newFlags("jobs")
+	all := fs.Bool("all", false, "include jobs from other Linux clients")
+	limit := fs.Int("limit", 20, "max jobs")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	req := proto.Request{Limit: *limit, ClientID: a.client}
+	if *all {
+		req.ClientID = ""
+	}
+	var list []proto.JobInfo
+	if _, err := client.Call(ctx, a.t, "jobs", req, &list); err != nil {
+		return a.fail(err)
+	}
+	if list == nil {
+		list = []proto.JobInfo{}
+	}
+	return a.emit(list, func() {
+		for _, j := range list {
+			fmt.Fprintf(a.out, "%s  %-6s %-10s%s  %s\n", j.ID, j.Lane, j.State, exitSuffix(j), j.Command)
+		}
+	})
+}
+
+// parseJobArgs accepts flags before or after the job id.
+func parseJobArgs(fs *flag.FlagSet, args []string) (string, bool) {
+	var id string
+	var flags []string
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && id == "" && (len(flags) == 0 || !needsValue(fs, flags[len(flags)-1])) {
+			id = a
+			continue
+		}
+		flags = append(flags, a)
+	}
+	if fs.Parse(flags) != nil || id == "" {
+		fmt.Fprintf(os.Stderr, "usage: outboard %s JOB [flags]\n", fs.Name())
+		return "", false
+	}
+	return id, true
+}
+
+func needsValue(fs *flag.FlagSet, f string) bool {
+	if strings.Contains(f, "=") {
+		return false
+	}
+	fl := fs.Lookup(strings.TrimLeft(f, "-"))
+	if fl == nil {
+		return false
+	}
+	_, isBool := fl.Value.(interface{ IsBoolFlag() bool })
+	return !isBool
+}
+
+func (a *app) cmdLogs(ctx context.Context, args []string) int {
+	fs := newFlags("logs")
+	tail := fs.Int("tail", 200, "last N lines")
+	full := fs.Bool("full", false, "entire log")
+	follow := fs.Bool("follow", false, "stream until the job ends")
+	id, ok := parseJobArgs(fs, args)
+	if !ok {
+		return ExitUsage
+	}
+	if *follow {
+		return a.follow(ctx, proto.JobInfo{ID: id})
+	}
+	lines := *tail
+	if *full {
+		lines = 0
+	}
+	var r mac.LogResult
+	if _, err := client.Call(ctx, a.t, "logs", proto.Request{Job: id, Lines: lines}, &r); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(r, func() {
+		fmt.Fprint(a.out, r.Output)
+		if r.Output != "" && !strings.HasSuffix(r.Output, "\n") {
+			fmt.Fprintln(a.out)
+		}
+	})
+}
+
+func (a *app) cmdWait(ctx context.Context, args []string) int {
+	fs := newFlags("wait")
+	timeout := fs.Duration("timeout", 10*time.Minute, "give up after this long (max 30m); exit 3 if still active")
+	id, ok := parseJobArgs(fs, args)
+	if !ok {
+		return ExitUsage
+	}
+	var job proto.JobInfo
+	if _, err := client.Call(ctx, a.t, "wait", proto.Request{Job: id, Timeout: int(timeout.Seconds())}, &job); err != nil {
+		return a.fail(err)
+	}
+	a.emit(job, func() { fmt.Fprintf(a.out, "job %s: %s%s\n", job.ID, job.State, exitSuffix(job)) })
+	return jobExit(job)
+}
+
+func (a *app) cmdCancel(ctx context.Context, args []string) int {
+	fs := newFlags("cancel")
+	id, ok := parseJobArgs(fs, args)
+	if !ok {
+		return ExitUsage
+	}
+	var job proto.JobInfo
+	if _, err := client.Call(ctx, a.t, "cancel", proto.Request{Job: id}, &job); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(job, func() { fmt.Fprintf(a.out, "job %s: %s\n", job.ID, job.State) })
+}
+
+func (a *app) cmdPull(ctx context.Context, args []string) int {
+	fs := newFlags("pull")
+	patch := fs.Bool("patch", false, "apply Mac-side source changes to this worktree")
+	from := fs.String("from", "", "with --patch: directory where the build ran (default: the synced copy)")
+	check := fs.Bool("check", false, "with --patch: report what would change, write nothing")
+	showDiff := fs.Bool("diff", false, "with --patch: print the unified diff")
+	path := fs.String("C", "", "worktree (default: current directory)")
+	jobID := fs.String("job", "", "use the workspace of this job")
+	if fs.Parse(reorder(fs, args)) != nil {
+		return ExitUsage
+	}
+	wt, _, err := a.worktree(*path)
+	if err != nil && (*patch || *jobID == "") {
+		return a.fail(err)
+	}
+	key := ""
+	if wt != nil {
+		key = client.WorkspaceKey(a.client, wt)
+	}
+	if *jobID != "" {
+		var j proto.JobInfo
+		if _, err := client.Call(ctx, a.t, "job", proto.Request{Job: *jobID}, &j); err != nil {
+			return a.fail(err)
+		}
+		key = j.Workspace
+	}
+	if *patch {
+		var b mac.PatchBundle
+		if _, err := client.Call(ctx, a.t, "patch", proto.Request{Workspace: key, From: *from}, &b); err != nil {
+			return a.fail(err)
+		}
+		res, err := pull.Apply(wt.Root, &b, *check)
+		if err != nil {
+			return a.fail(err)
+		}
+		out := map[string]any{"result": res, "base_tree": b.BaseTree, "new_tree": b.NewTree}
+		if *showDiff {
+			out["diff"] = b.Diff
+		}
+		a.emit(out, func() {
+			if *showDiff {
+				fmt.Fprint(a.out, b.Diff)
+			}
+			for _, c := range res.Changes {
+				fmt.Fprintf(a.out, "%-7s %s\n", c.Action, c.Path)
+			}
+			for _, c := range res.Conflicts {
+				fmt.Fprintf(a.out, "CONFLICT %s: %s\n", c.Path, c.Reason)
+			}
+			switch {
+			case len(b.Files) == 0:
+				fmt.Fprintln(a.out, "no Mac-side changes")
+			case len(res.Conflicts) > 0:
+				fmt.Fprintln(a.out, "refused: nothing was written")
+			case *check:
+				fmt.Fprintln(a.out, "check only: nothing was written")
+			}
+		})
+		if len(res.Conflicts) > 0 {
+			return ExitFailed
+		}
+		return ExitOK
+	}
+	rest := fs.Args()
+	if len(rest) < 1 || len(rest) > 2 {
+		fmt.Fprintln(os.Stderr, "usage: outboard pull PATH [DEST] | outboard pull --patch")
+		return ExitUsage
+	}
+	dest := ""
+	if len(rest) == 2 {
+		dest = rest[1]
+	}
+	got, err := client.PullArtifact(ctx, a.t, key, rest[0], dest)
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(map[string]string{"path": got}, func() { fmt.Fprintln(a.out, got) })
+}
+
+// reorder moves flags ahead of positionals so `pull build/x.app --job J` works.
+func reorder(fs *flag.FlagSet, args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flags = append(flags, args[i])
+			if needsValue(fs, args[i]) && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, args[i])
+	}
+	return append(flags, pos...)
+}
+
+func (a *app) cmdStatus(ctx context.Context, args []string) int {
+	var st mac.HostStatus
+	h, err := client.Call(ctx, a.t, "status", proto.Request{}, &st)
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(map[string]any{"host": a.t.Describe(), "client_id": a.client, "hello": h, "status": st}, func() {
+		fmt.Fprintf(a.out, "mac %s  outboard %s  root %s\n", a.t.Describe(), h.Version, h.Root)
+		fmt.Fprintf(a.out, "queue %s", st.Queue)
+		if st.QueueError != "" {
+			fmt.Fprintf(a.out, " (%s)", st.QueueError)
+		}
+		fmt.Fprintln(a.out)
+		names := make([]string, 0, len(st.Lanes))
+		for n := range st.Lanes {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			l := st.Lanes[n]
+			fmt.Fprintf(a.out, "  lane %-8s %d/%d running, %d queued\n", n, l.Running, l.Capacity, l.Queued)
+		}
+		fmt.Fprintf(a.out, "workspaces %d (%d locked)  disk free %.0f GB  memory free %d%%\n", st.Workspaces, st.Locked, st.DiskFreeGB, st.MemFreePct)
+		for _, x := range st.Xcodes {
+			fmt.Fprintf(a.out, "  xcode %s (%s)\n", x.Version, x.Path)
+		}
+		if len(st.Xcodes) == 0 {
+			fmt.Fprintln(a.out, "  no Xcode installed")
+		}
+	})
+}

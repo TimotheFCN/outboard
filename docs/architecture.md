@@ -1,0 +1,66 @@
+# Architecture & decisions
+
+This complements the [project brief](../outboard-project-brief.md) and [technical brief](../outboard-technical-brief.md). It records how the invariants in those briefs are implemented, and why.
+
+## Shape
+
+```
+Linux (any host, any worktree)                     Mac (agent account, Aqua session)
+───────────────────────────────                    ─────────────────────────────────────────────
+outboard <cmd> --json                              ~/.outboard/bin/<version>/outboard mac <op>
+  ├─ git ls-files → file list  ──── ssh (mux) ───►   ├─ lock workspace, apply deletions
+  ├─ rsync --files-from        ──── ssh (mux) ───►   ├─ src/ (per-worktree copy)
+  │                                                  ├─ snapshot base tree (snap.git)
+  │                                                  └─ pueue add -g <lane> 'outboard mac exec --job J'
+  └─ wait/logs/cancel/pull     ──── ssh (mux) ───►        pueued (LaunchAgent) ─► exec wrapper ─► your command
+```
+
+One static Go binary plays both roles. Nothing on the Mac listens on a port: every Mac-side action is a short-lived `outboard mac <op>` process started over SSH, which reads one JSON request on stdin and writes JSON lines on stdout. Arguments never travel in argv, so nothing needs shell quoting and nothing shows up in `ps`.
+
+## Versioning: two numbers
+
+- **Release version.** The client always runs `~/.outboard/bin/<its own version>/outboard` on the Mac. If that binary is missing, the client uploads it (release archives ship `outboard-darwin-arm64` next to the Linux binary). Two Linux hosts on different releases therefore each talk to a Mac binary that speaks exactly their protocol. The hello line re-checks this.
+- **Layout version** (`state/layout`). All installed versions share workspaces, locks and job records. A Mac binary refuses to touch state whose layout number differs from its own. Bump `proto.LayoutVersion` whenever the meaning of anything under the root changes (it is 2 since copies became linked worktrees).
+
+## Workspaces
+
+- Key = `sha256(client_id ‖ canonical worktree path)[:16]`, stored under `ws/<client_id>/<key>/`. The client ID is a persistent random ID per Linux machine (`~/.config/outboard/client-id`), not its hostname. Branch names never enter the key.
+- **What syncs.** The client lists files with git: tracked files, plus untracked files that aren't ignored, recursing into checked-out submodules. On top of that come explicit `include` opt-ins from `.outboard.json`, minus its `exclude` list. Only regular files and symlinks that stay inside the worktree are kept. Escaping symlinks are skipped and reported. `.env` and other ignored files never sync unless opted in.
+- **Transfer** is `rsync --files-from --from0 --times` using the Mac's Homebrew rsync (an explicit `--rsync-path`, because `/usr/bin/rsync` is openrsync). Mtimes are preserved, so rsync's quick check stays cheap without checksumming the repo.
+- **Deletions** are computed by the Mac from the previous manifest, not from rsync `--delete`. Renamed or deleted tracked files disappear from the copy, while build outputs a job created inside the copy are left alone.
+- **Case collisions** (paths that differ only by case) are refused when the Mac volume is case-insensitive. The hello line reports the volume's case sensitivity.
+- **Each copy is a linked git worktree** of a per-repository bare repo, `repos/<root commit>.git`. The snapshot taken after each sync becomes the copy's `HEAD` and index. This matters for [xcslot](https://github.com/ertembiyik/xcslot), which finds the repository through git's common dir and mirrors `HEAD` and the index into its slot. As a result, every copy of a repository, from any worktree on any Linux host, shares the same warm slots. Measured: a fresh worktree of a SwiftPM package went from a 28.5 s cold build to 2.2 s end to end (sync + queue + warm build).
+- **Seeding.** A fresh copy is cloned from the most recently used idle copy of the same repo, using APFS `clonefile` (`cp -c -p`) plus that copy's index, so git's stat cache stays warm. After seeding, the rsync only moves the delta. A new Linux git worktree rewrites every mtime, so rsync re-reads files. Xcode doesn't care, because xcslot only rewrites slot files whose content differs.
+
+## Single-writer lock
+
+`ws/<client>/<key>/lock.json`, mutated only under an flock on `.mutex`. Liveness is never inferred from timestamps:
+
+| Phase | Holder | Considered alive while |
+| --- | --- | --- |
+| sync | the `outboard mac sync` process | it holds `session.flock` (the kernel releases this if the process or its SSH connection dies) |
+| queued/running | the job | pueue reports its task (matched by id **and** label `ob:<job>`) queued or running |
+| any | — | the boot session (`kern.bootsessionuuid`) matches, so a reboot voids every lock |
+
+The lock names the job *before* `pueue add`; the session flock covers that gap. The wrapper releases the lock on exit and cancel releases it explicitly. If the wrapper is SIGKILLed, the lock goes stale on its own once pueue reports the task as done. A second writer gets `workspace_busy` (exit 75) along with the holder's job ID.
+
+## Jobs
+
+- `pueue add` is called with a **scrubbed environment**, and its command is only `'<bin>' mac exec --job <id>`. Spike 2 confirmed that pueue persists the caller's env and argv in `state.json`. The real argv, env and metadata live in `jobs/<id>.json` (mode 0600).
+- **Secrets** reach the Mac on the SSH session's stdin. They are written to `secrets/<id>` (0600, `O_EXCL`), which the wrapper reads and unlinks before starting the command. They never appear in argv, pueue state or job records. The e2e test checks this.
+- **Exec wrapper**: builds the env from scratch: a curated `PATH`, `HOME`/`USER`, a shared `TMPDIR`, `DEVELOPER_DIR` from the pinned Xcode, `OUTBOARD_ROOT`, `OUTBOARD_LANE`, and `OUTBOARD_REPO_CACHE`. That last one is a per-repo directory shared across worktrees, e.g. for `CARGO_TARGET_DIR`. **The env is deliberately identical from one job to the next.** Xcode hashes the whole environment into its build plan, so a job ID or per-job temp dir in the env would cost a re-plan of several seconds on every warm build. Per-job facts live in `jobs/<id>.json`. The wrapper stays in pueue's per-task process group; spike 2 showed pueue kills whole groups. It records the pgid only when that group belongs to the task, never pueued's own.
+- **Cancel**: queued jobs are removed. Running jobs get SIGTERM to the group, and after a 10 s grace period `pueue kill` (SIGKILL to the group). The lock is then released.
+- **States**: `queued`, `running`, `succeeded`, `failed`, `cancelled`, `lost`, plus the reserved `queued_behind_vm`. `wait` is bounded (default 10 min, max 30 min) and exits 3 while the job is still active.
+
+## Retrieval
+
+- **Artifacts** stay on the Mac. `outboard pull PATH [DEST]` fetches a path relative to the worktree's copy, or an absolute path under the agent's home (e.g. an xcslot slot or DerivedData).
+- **Patches**: at sync time the Mac records a base snapshot as the copy's `HEAD` commit, with the Linux `HEAD` noted in its message. The worktree index acts as a stat cache, so this stays incremental. xcslot copies files a build wrote (snapshots, `Package.resolved`, generated sources) back into the copy, which is exactly what `pull --patch` diffs. Opt-in secrets are never snapshotted. `outboard pull --patch [--from DIR]` diffs the directory where the build ran against that base, ignoring untracked build outputs. It ships the full base and new content of each changed file, and the client runs `git merge-file` per file against its current tree. If any file conflicts, nothing is written.
+
+## Exit codes
+
+`0` ok · `1` failed (or the job failed) · `2` usage · `3` still running after `wait` · `69` Mac unreachable (do not retry) · `75` worktree busy.
+
+## Dev vs prod on the live Mac
+
+Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has its own pueue config, data, socket and workspaces. `outboard mac init-dev` starts a throwaway pueued for such a root, and `scripts/e2e-local.sh` uses a fresh `/tmp/ob-e2e.*` root each time. Keep the root path short: macOS caps unix socket paths at 104 bytes.
