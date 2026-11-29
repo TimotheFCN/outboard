@@ -117,6 +117,16 @@ func Serve(op string, stdin io.Reader, stdout io.Writer) int {
 		result, err = s.resolve(req)
 	case "status":
 		result, err = root.Status(ctx)
+	case "workspaces":
+		result = root.Workspaces(req.ClientID)
+	case "prune":
+		var o PruneOptions
+		if len(req.Options) > 0 {
+			if err = json.Unmarshal(req.Options, &o); err != nil {
+				break
+			}
+		}
+		result, err = root.Prune(ctx, o)
 	default:
 		err = proto.Errorf(proto.ErrBadRequest, "unknown op %q", op)
 	}

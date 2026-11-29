@@ -1,0 +1,48 @@
+package host
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+
+	"outboard/internal/mac"
+	"outboard/internal/proto"
+)
+
+// Serve handles `outboard mac setup|doctor` with the same envelope protocol
+// as the other Mac-side ops: hello, one request line, one result line.
+func Serve(op string, stdin io.Reader, stdout io.Writer) int {
+	out := json.NewEncoder(stdout)
+	fail := func(err error) int {
+		var pe *proto.Error
+		if !errors.As(err, &pe) {
+			pe = &proto.Error{Code: proto.ErrInternal, Message: err.Error()}
+		}
+		out.Encode(proto.Envelope{Error: pe})
+		return 1
+	}
+	root, err := mac.Open(mac.DefaultRootDir())
+	if err != nil {
+		return fail(err)
+	}
+	h := root.Hello()
+	out.Encode(proto.Envelope{Hello: &h})
+	line, _ := bufio.NewReader(stdin).ReadBytes('\n')
+	var req proto.Request
+	json.Unmarshal(line, &req)
+	var o Options
+	if len(req.Options) > 0 {
+		json.Unmarshal(req.Options, &o)
+	}
+	ctx := context.Background()
+	var rep *Report
+	if op == "setup" {
+		rep = Setup(ctx, root, o.DryRun)
+	} else {
+		rep = Doctor(ctx, root, o.Screenshot)
+	}
+	out.Encode(proto.Envelope{Result: rep})
+	return 0
+}

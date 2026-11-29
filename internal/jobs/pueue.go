@@ -90,6 +90,12 @@ func (p *Pueue) Kill(ctx context.Context, id int) error {
 	return err
 }
 
+// Clean drops finished tasks from pueue's state file.
+func (p *Pueue) Clean(ctx context.Context) error {
+	_, err := p.run(ctx, "clean")
+	return err
+}
+
 // Log returns the tail (lines>0) or the full output of a task.
 func (p *Pueue) Log(ctx context.Context, id int, lines int) (string, error) {
 	args := []string{"log", "--json"}

@@ -12,6 +12,7 @@
 package proto
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -131,6 +132,8 @@ type Request struct {
 	Path      string       `json:"path,omitempty"`
 	ClientID  string       `json:"client_id,omitempty"`
 	Limit     int          `json:"limit,omitempty"`
+	// Options carries op-specific settings (prune, setup, doctor).
+	Options json.RawMessage `json:"options,omitempty"`
 }
 
 // Envelope is one line of Mac-side output.

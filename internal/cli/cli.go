@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"outboard/internal/client"
+	"outboard/internal/host"
 	"outboard/internal/locks"
 	"outboard/internal/mac"
 	"outboard/internal/proto"
@@ -45,11 +47,15 @@ Jobs
   logs JOB [--tail N|--full|--follow]
   wait JOB [--timeout 10m]     exit 0 succeeded, 1 failed, 3 still running
   cancel JOB                   stop the job (process group) and free the lock
+  forward PORT[:MACPORT]...     keep Mac localhost:MACPORT -> this machine's PORT (Metro), reconnecting
 Retrieval
   pull PATH [DEST]             fetch a build output from this worktree's copy
   pull --patch [--from DIR]    3-way apply Mac-side source changes; refuses on conflict
 Host
   status                       lanes, locks, disk, memory, Xcodes
+  doctor [--no-screenshot]     read-only health check (real gui-lane screenshot for TCC)
+  setup [--check]              bring the Mac to the documented state; lists human-only steps
+  prune [--dry-run]            evict idle/deleted-worktree copies, old jobs and binaries
   install-remote               upload the Mac binary matching this version
   version
 
@@ -122,6 +128,8 @@ func Main(args []string) int {
 		return a.cmdPull(ctx, rest)
 	case "status":
 		return a.cmdStatus(ctx, rest)
+	case "forward":
+		return a.cmdForward(ctx, rest)
 	case "install-remote":
 		if err := client.AutoInstall(ctx, a.t); err != nil {
 			return a.fail(err)
@@ -134,9 +142,10 @@ func Main(args []string) int {
 		h = c.Hello
 		c.Close()
 		return a.emit(h, func() { fmt.Fprintf(a.out, "installed outboard %s on %s (%s)\n", h.Version, a.t.Describe(), h.Root) })
-	case "setup", "doctor", "prune":
-		return a.fail(&proto.Error{Code: proto.ErrBadRequest, Message: cmd + " is not implemented yet (Phase 2)",
-			Hint: "see docs/phase0.md for the manual host checklist"})
+	case "setup", "doctor":
+		return a.cmdHost(ctx, cmd, rest)
+	case "prune":
+		return a.cmdPrune(ctx, rest)
 	}
 	fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usage)
 	return ExitUsage
@@ -162,6 +171,12 @@ func macMain(args []string) int {
 	}
 	if args[0] == "init-dev" {
 		return initDev(args[1:])
+	}
+	if args[0] == "prune-auto" {
+		return mac.AutoPrune()
+	}
+	if args[0] == "setup" || args[0] == "doctor" {
+		return host.Serve(args[0], os.Stdin, os.Stdout)
 	}
 	return mac.Serve(args[0], os.Stdin, os.Stdout)
 }
@@ -712,4 +727,112 @@ func (a *app) syncWaitingForLock(ctx context.Context, wt *client.Worktree, rc *c
 			}
 		}
 	}
+}
+
+func (a *app) cmdForward(ctx context.Context, args []string) int {
+	fs := newFlags("forward")
+	if fs.Parse(args) != nil || fs.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "usage: outboard forward PORT[:MACPORT]...   (e.g. outboard forward 8081 8082)")
+		return ExitUsage
+	}
+	var fwds []client.Forward
+	for _, spec := range fs.Args() {
+		l, m, _ := strings.Cut(spec, ":")
+		lp, err1 := strconv.Atoi(l)
+		mp := lp
+		var err2 error
+		if m != "" {
+			mp, err2 = strconv.Atoi(m)
+		}
+		if err1 != nil || err2 != nil || lp < 1 || lp > 65535 || mp < 1024 || mp > 65535 {
+			return a.fail(proto.Errorf(proto.ErrBadRequest, "bad forward %q: want PORT or PORT:MACPORT (Mac port >= 1024)", spec))
+		}
+		fwds = append(fwds, client.Forward{LocalPort: lp, MacPort: mp})
+	}
+	emit := func(w io.Writer, e client.ForwardEvent) {
+		if a.json {
+			json.NewEncoder(w).Encode(e)
+			return
+		}
+		ports := make([]string, len(e.Forwards))
+		for i, f := range e.Forwards {
+			ports[i] = fmt.Sprintf("mac:%d->:%d", f.MacPort, f.LocalPort)
+		}
+		line := fmt.Sprintf("%s forward %s %s", e.Time.Format("15:04:05"), e.Event, strings.Join(ports, " "))
+		if e.Error != "" {
+			line += " (" + e.Error + ")"
+		}
+		fmt.Fprintln(w, line)
+	}
+	if err := client.RunForward(ctx, a.t, fwds, a.out, emit); err != nil {
+		return a.fail(err)
+	}
+	return ExitOK
+}
+
+func (a *app) cmdHost(ctx context.Context, cmd string, args []string) int {
+	fs := newFlags(cmd)
+	check := fs.Bool("check", false, "setup: report what would change, change nothing")
+	noShot := fs.Bool("no-screenshot", false, "doctor: skip the gui-lane screenshot")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	opts, _ := json.Marshal(host.Options{DryRun: *check, Screenshot: !*noShot})
+	var rep host.Report
+	if _, err := client.Call(ctx, a.t, cmd, proto.Request{Options: opts}, &rep); err != nil {
+		return a.fail(err)
+	}
+	a.emit(rep, func() {
+		icons := map[string]string{host.OK: "ok  ", host.Changed: "set ", host.WouldChange: "todo", host.Warn: "WARN", host.Manual: "YOU ", host.Fail: "FAIL"}
+		for _, c := range rep.Checks {
+			fmt.Fprintf(a.out, "%s %-18s %s\n", icons[c.Status], c.Name, c.Detail)
+			if c.Fix != "" && c.Status != host.OK && c.Status != host.Changed {
+				fmt.Fprintf(a.out, "     %-18s -> %s\n", "", c.Fix)
+			}
+		}
+		fmt.Fprintf(a.out, "%s: %s\n", cmd, rep.Summary)
+	})
+	if !rep.Healthy {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+func (a *app) cmdPrune(ctx context.Context, args []string) int {
+	fs := newFlags("prune")
+	dry := fs.Bool("dry-run", false, "report, delete nothing")
+	maxAge := fs.Int("max-age", 14, "evict copies unused for this many days")
+	minFree := fs.Int("min-free-gb", 50, "then evict least recently used copies until this much disk is free")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	// The Mac cannot see deleted Linux worktrees; this client can.
+	var mine []mac.WorkspaceInfo
+	if _, err := client.Call(ctx, a.t, "workspaces", proto.Request{ClientID: a.client}, &mine); err != nil {
+		return a.fail(err)
+	}
+	o := mac.PruneOptions{DryRun: *dry, MaxAge: *maxAge, MinFreeGB: *minFree}
+	for _, w := range mine {
+		if _, err := os.Stat(w.Path); os.IsNotExist(err) {
+			o.Evict = append(o.Evict, w.Key)
+		}
+	}
+	opts, _ := json.Marshal(o)
+	var res mac.PruneResult
+	if _, err := client.Call(ctx, a.t, "prune", proto.Request{Options: opts}, &res); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(res, func() {
+		verb := "pruned"
+		if res.DryRun {
+			verb = "would prune"
+		}
+		for _, x := range res.Actions {
+			fmt.Fprintf(a.out, "%s %-9s %s (%s)\n", verb, x.Kind, x.Target, x.Reason)
+		}
+		if len(res.Kept) > 0 {
+			fmt.Fprintf(a.out, "kept %d locked workspace(s)\n", len(res.Kept))
+		}
+		fmt.Fprintf(a.out, "free: %.0f GB -> %.0f GB\n", res.FreeGBStart, res.FreeGBEnd)
+	})
 }
