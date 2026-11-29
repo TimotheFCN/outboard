@@ -216,7 +216,10 @@ func steps(ctx context.Context, root mac.Root) []step {
 						bad = append(bad, k+"="+pm[k])
 					}
 				}
-				return len(bad) == 0, "pmset " + strings.Join(bad, " ")
+				if len(bad) == 0 {
+					return true, "never sleeps; wake on network"
+				}
+				return false, "pmset " + strings.Join(bad, " ")
 			},
 			apply: func() (string, error) {
 				args := []string{"/usr/bin/pmset", "-a"}

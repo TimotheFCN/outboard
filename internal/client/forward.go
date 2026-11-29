@@ -23,7 +23,7 @@ type Forward struct {
 // running `outboard forward` in the background can tail it.
 type ForwardEvent struct {
 	Time     time.Time `json:"time"`
-	Event    string    `json:"event"` // up, down, retry, failed
+	Event    string    `json:"event"` // up, down, retry, stopped
 	Forwards []Forward `json:"forwards"`
 	Error    string    `json:"error,omitempty"`
 	Hint     string    `json:"hint,omitempty"`
@@ -80,6 +80,7 @@ func RunForward(ctx context.Context, t Transport, fwds []Forward, events io.Writ
 		err := cmd.Wait()
 		wasUp := !upTimer.Stop()
 		if ctx.Err() != nil {
+			emit(events, ForwardEvent{Time: time.Now().UTC(), Event: "stopped", Forwards: fwds})
 			return nil
 		}
 		msg := lastLine(stderr.String())
@@ -100,6 +101,7 @@ func RunForward(ctx context.Context, t Transport, fwds []Forward, events io.Writ
 		emit(events, ForwardEvent{Time: time.Now().UTC(), Event: "down", Forwards: fwds, Error: msg})
 		select {
 		case <-ctx.Done():
+			emit(events, ForwardEvent{Time: time.Now().UTC(), Event: "stopped", Forwards: fwds})
 			return nil
 		case <-time.After(backoff):
 		}

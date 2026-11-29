@@ -10,7 +10,15 @@ Background: [project brief](outboard-project-brief.md) · [technical brief](outb
 
 ## Status
 
-Phase 1 core (sync, run, jobs, logs, wait, cancel, pull, status) works end to end on the target Mac through the local transport (`make e2e`). Still open: the Phase 0 spikes that need Xcode and the Linux hosts, plus `setup`/`doctor`/`prune` (Phase 2) and the remaining skills (Phase 3).
+Phase 1 (sync, run, jobs, logs, wait, cancel, pull, status, forward) and Phase 2 (setup, doctor, prune) work end to end, validated from a Linux host. Results:
+
+| Workflow | Warm rebuild from a fresh worktree |
+| --- | --- |
+| IceCubesApp | 10.4 s |
+| CountriesSwiftUI | 2.5 s |
+| Expo dev client (Dring) | 11 s |
+
+Open: the simulator-owner decision (spike 1), the `gui` lane's display and TCC setup, and the `macos-gpui` and `webkit-safari` skills (Phase 3). See [docs/phase0.md](docs/phase0.md).
 
 ## Usage (from a Linux worktree)
 
@@ -21,6 +29,10 @@ outboard logs j2611291732598a49a4 --tail 200
 outboard pull build/App.app ./out                                 # artifacts only on request
 outboard pull --patch                                             # 3-way merge Mac-generated sources
 outboard status
+outboard forward 8081                                             # Mac localhost:8081 -> Metro here, auto-reconnect
+outboard doctor                                                   # read-only health check
+outboard setup                                                    # idempotent host setup (on a new Mac)
+outboard prune --dry-run                                          # what would be evicted
 ```
 
 Lanes: `heavy` (1), `light` (4), `gui` (1). Exit codes: `69` means the Mac is unreachable (don't retry) and `75` means the worktree is busy. See [skills/mac-build](skills/mac-build/SKILL.md) for the agent-facing guide.

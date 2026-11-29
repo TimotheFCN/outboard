@@ -38,7 +38,11 @@ type Report struct {
 	Summary string  `json:"summary"`
 }
 
-func (r *Report) add(c Check) { r.Checks = append(r.Checks, c) }
+func (r *Report) add(c Check) {
+	oneLine := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "\n", " | ")), " ") }
+	c.Detail, c.Fix = oneLine(c.Detail), oneLine(c.Fix)
+	r.Checks = append(r.Checks, c)
+}
 
 func (r *Report) finish() {
 	counts := map[string]int{}

@@ -64,3 +64,24 @@ The lock names the job *before* `pueue add`; the session flock covers that gap. 
 ## Dev vs prod on the live Mac
 
 Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has its own pueue config, data, socket and workspaces. `outboard mac init-dev` starts a throwaway pueued for such a root, and `scripts/e2e-local.sh` uses a fresh `/tmp/ob-e2e.*` root each time. Keep the root path short: macOS caps unix socket paths at 104 bytes.
+
+## Host lifecycle (Phase 2)
+
+- **`setup`** runs the idempotent steps below, using the Brewfile and pinned versions embedded in the binary (`manifests/`). Each step checks first and changes only what differs. Steps only a human can do are reported as `YOU` with exact instructions, never faked: auto-login, the FileVault decision, the Screen Recording grant for pueued, and installing Xcode with an Apple ID.
+  - Install packages with `brew bundle --no-upgrade`; nothing already installed is upgraded.
+  - Make Homebrew bash 5 the login shell, with managed `~/.bashrc` and `~/.bash_profile`.
+  - Configure mise and corepack.
+  - Set xcslot's `maxConcurrent` to 1, matching the heavy lane.
+  - Run pueued as a LaunchAgent (`dev.outboard.pueued`) limited to the Aqua session, and create the lanes.
+  - Install a prune LaunchAgent that runs every 6 h.
+  - Apply the 24/7 pmset profile; laptops have no `autorestart`.
+  - Turn off unattended App Store and macOS updates.
+  - Set the batt charge limit.
+  - Select Xcode, accept its license and run first launch.
+- **`doctor`** is strictly read-only. Its one side effect is a throwaway screenshot taken *through the gui lane*, which is tested for blankness. That's the only honest check of the TCC grant, which is tied to the exact pueued binary and silently lost on upgrade, and of display rendering when the lid is closed.
+- **`prune`** first evicts idle copies past a maximum age (14 days by default), then evicts least recently used copies until a free-space floor is met (50 GB by default). Free space comes from `statfs`, not `du`. A locked copy is never touched; the lock is re-taken before deleting. Linux clients name the copies whose worktree they deleted, since the Mac can't see that. Prune also removes:
+  - worktree records in the per-repo common repos, followed by `git gc`;
+  - repos with no copies left, unless their cache (Expo dev clients) was used recently;
+  - old job records and finished pueue tasks;
+  - Mac binaries not installed recently.
+- **`forward`** runs a dedicated, non-multiplexed `ssh -N -R` per set of ports, with `ExitOnForwardFailure`, keepalives, reconnect with backoff, and one JSON event per line. Fail-fast still applies at start: an offline Mac exits 69, and a port another worktree already holds is reported as such.

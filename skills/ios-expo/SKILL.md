@@ -76,11 +76,13 @@ Each worktree gets its own port (8081, 8082, …):
 ```sh
 PORT=8081
 pnpm --filter <mobile-pkg> exec expo start --dev-client --port $PORT &        # without CI=1
-ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -R $PORT:localhost:$PORT codebox-macbook &
+outboard --json forward $PORT > /tmp/forward-$PORT.jsonl &                      # Mac localhost:$PORT -> this Metro
 outboard run --host --wait 1m -- curl -s http://localhost:$PORT/status          # packager-status:running
 ```
 
-If the tunnel drops, the app does **not** reconnect by itself. Restart the tunnel, then relaunch the app (step 5).
+`outboard forward` reconnects by itself and writes one JSON event per line (`up`, `down`, `retry`). It exits with `mac_unreachable` (69) if the Mac is offline at start, and with a clear error if another worktree already holds the port.
+
+After a `down` → `up`, relaunch the app (step 5): the dev client does **not** reconnect to Metro on its own.
 
 ## 5. Install and launch in a simulator
 

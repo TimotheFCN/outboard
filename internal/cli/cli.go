@@ -360,7 +360,7 @@ func (a *app) cmdRun(ctx context.Context, args []string) int {
 		job = *syncRes.Job
 		syncRes.Job = nil // reported once, as "job"
 	}
-	if *follow || *wait > 0 {
+	if (*follow || *wait > 0) && !a.json {
 		// The result comes much later; say what was queued right away.
 		fmt.Fprintf(os.Stderr, "outboard: job %s queued in lane %s\n", job.ID, job.Lane)
 	}

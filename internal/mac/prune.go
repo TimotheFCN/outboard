@@ -195,9 +195,19 @@ func (r Root) Prune(ctx context.Context, o PruneOptions) (*PruneResult, error) {
 	if old > 0 {
 		act("job", itoa(old)+" records", "older than "+itoa(o.MaxAge)+" days", nil)
 	}
-	act("queue", "pueue clean", "drop finished tasks from pueue state (job records keep outcomes)", func() error {
-		return r.Pueue().Clean(ctx)
-	})
+	if st, err := r.Pueue().Status(ctx); err == nil {
+		done := 0
+		for _, t := range st.Tasks {
+			if ts, err := t.Decode(); err == nil && ts.State.Terminal() {
+				done++
+			}
+		}
+		if done > 0 {
+			act("queue", itoa(done)+" finished pueue tasks", "drop from pueue state (job records keep outcomes)", func() error {
+				return r.Pueue().Clean(ctx)
+			})
+		}
+	}
 
 	// Old Mac binaries: keep the running one and anything installed recently.
 	self, _ := os.Executable()
