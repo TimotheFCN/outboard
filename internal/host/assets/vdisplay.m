@@ -17,6 +17,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <spawn.h>
+#import <sys/wait.h>
 
 @interface CGVirtualDisplayDescriptor : NSObject
 @property (retain, nonatomic) dispatch_queue_t queue;
@@ -51,6 +53,45 @@ static void logf_(NSString *fmt, ...) {
                                           formatOptions:NSISO8601DateFormatWithInternetDateTime];
   printf("%s %s\n", ts.UTF8String, s.UTF8String);
   fflush(stdout);
+}
+
+// builtinAwake reports the built-in panel still online and awake. With the lid
+// closed, that happens when the lid was already shut at boot: macOS only
+// switches to clamshell mode (built-in off, virtual display main) on a lid or
+// display sleep/wake event, and the panel may stay lit behind the lid.
+static BOOL builtinAwake(void) {
+  CGDirectDisplayID ids[16];
+  uint32_t n = 0;
+  if (CGGetOnlineDisplayList(16, ids, &n) != kCGErrorSuccess) return NO;
+  for (uint32_t i = 0; i < n; i++)
+    if (CGDisplayIsBuiltin(ids[i]) && !CGDisplayIsAsleep(ids[i])) return YES;
+  return NO;
+}
+
+// sleepDisplays runs `pmset displaysleepnow`; the next tick wakes the virtual
+// display, and that sleep/wake cycle puts macOS into clamshell mode.
+static void sleepDisplays(void) {
+  extern char **environ;
+  pid_t pid;
+  char *argv[] = {"/usr/bin/pmset", "displaysleepnow", NULL};
+  if (posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) == 0) waitpid(pid, NULL, 0);
+}
+
+// claimMain makes our display the main one when the main display is a stale
+// copy of it: after a helper restart, WindowServer keeps the old virtual
+// display for about two minutes, and it may stay main while rendering
+// nothing (captures come back black).
+static void claimMain(CGDirectDisplayID did) {
+  CGDirectDisplayID main = CGMainDisplayID();
+  if (main == did || CGDisplayVendorNumber(main) != 0x0b0a) return;
+  CGDisplayConfigRef cfg;
+  if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess) return;
+  CGConfigureDisplayOrigin(cfg, did, 0, 0);
+  CGConfigureDisplayOrigin(cfg, main, (int32_t)CGDisplayPixelsWide(did), 0);
+  if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess)
+    logf_(@"a stale virtual display (%u) was main: made display %u main", main, did);
+  else
+    CGCancelDisplayConfiguration(cfg);
 }
 
 static BOOL lidClosed(void) {
@@ -104,8 +145,16 @@ int main(int argc, char **argv) {
 
     __block IOPMAssertionID keepAwake = kIOPMNullAssertionID;
     __block int last = -1;
+    __block NSDate *lastCycle = [NSDate distantPast];
     void (^tick)(void) = ^{
       BOOL closed = lidClosed();
+      claimMain(did);
+      if (closed && builtinAwake() && -[lastCycle timeIntervalSinceNow] > 60) {
+        lastCycle = [NSDate date];
+        logf_(@"lid closed but the built-in panel is on: cycling display sleep to enter clamshell mode");
+        sleepDisplays();
+        return; // the next tick wakes the virtual display
+      }
       if (closed && keepAwake == kIOPMNullAssertionID) {
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
                                     CFSTR("outboard: lid closed, keep the virtual display rendering"), &keepAwake);

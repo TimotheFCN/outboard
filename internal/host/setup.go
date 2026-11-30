@@ -427,10 +427,18 @@ func installAgent(label, plist string) error {
 	}
 	domain := "gui/" + uid()
 	run(15*time.Second, "/bin/launchctl", "bootout", domain+"/"+label) // ignore: may not be loaded
-	if out, err := run(15*time.Second, "/bin/launchctl", "bootstrap", domain, p); err != nil {
-		return fmt.Errorf("launchctl bootstrap %s %s: %s (is %s logged in at the Mac?)", domain, p, out, os.Getenv("USER"))
+	// bootout returns before the old process has exited (outboard-display
+	// takes half a second to remove its display); bootstrap fails with an
+	// I/O error until then, so retry briefly.
+	var out string
+	var err error
+	for i := 0; i < 10; i++ {
+		if out, err = run(15*time.Second, "/bin/launchctl", "bootstrap", domain, p); err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	return nil
+	return fmt.Errorf("launchctl bootstrap %s %s: %s (is %s logged in at the Mac?)", domain, p, out, os.Getenv("USER"))
 }
 
 // dotfileStep keeps a managed dotfile; a pre-existing unmanaged file is
