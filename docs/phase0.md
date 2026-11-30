@@ -130,9 +130,23 @@ Watch-outs:
 - Cold boots take ~40 s; a warm pool of 1 is a possible later tweak, trading ~1.5 GB RAM.
 - Release isolation is per token, so file upstream or use one token per environment.
 
-**Part B (pending):** the T3 SSH device host on codebox-01, and T3's own Simlock host integration. Both need the T3 settings UI, a human step.
+## Spike 1, part B: T3 device hosts, two agents in parallel (2026-11-30, from codebox-01)
 
-Also found: two iOS 27.2 simulator runtimes are installed (24B8117 and the 24B91016s seed, 15.5 GB together). Deleting the seed (`xcrun simctl runtime delete <id>`) would free about 7.7 GB.
+Only T3's **Simlock host** existed in codebox-01's settings; no SSH device host was saved, possibly because both were named `codebox-macbook`. The first run failed on every lease: the Mac lacked `agent-device`, T3's driver. `device_list` still reported the host `ready` with `agentDeviceInstalled: true`, and the error said "failed to boot", which is misleading. Fixed with `npm i -g agent-device@0.21.41` (matches the Linux side) and a Simlock restart.
+
+Rerun with two agents in parallel, each opening an "iPhone 17 Pro":
+
+| Step | Result |
+| --- | --- |
+| `device_open` | 71–79 s per lease. Includes the per-lease AgentDeviceRunner `xcodebuild`; the cold boot alone was 36–48 s in part A |
+| Separate devices | Yes: two clones with different UDIDs, so the same model name is fine |
+| Screenshot / tap | `device_screenshot` 1–3 s; agent-device `press x y` about 1 s. `snapshot -i` missed the app's own controls in a debug build |
+| Install a Mac-built `.app` | agent-device refuses Mac paths (upload only). **`xcrun simctl --set ~/.simlock/devices/ios install <udid> <path>` through outboard's gui lane works** (3–5 s), launch 1–3 s. Without `--set`: `Invalid device` |
+| UDID | Not in the open result; `agent-device devices --json` lists it |
+| `device_close` | 3–4 s, and the simulator is **deleted** (not just shut down) |
+| Isolation | Weak, as in part A. All agents share one Unix user and one Simlock token, and each agent's T3 config file (with the token) is readable by the others. `device_list` doesn't show another agent's lease; `agent-device devices` does |
+
+**Decision: Simlock owns the simulators, through T3's Simlock host.** Do not add the SSH device host as well: it would boot simulators outside Simlock's 2-simulator cap. outboard's part is small: jobs get `OUTBOARD_SIM_SET`, and the skills document UDID lookup and `simctl --set` installs. Isolation rests on agents only addressing their own UDID. Real isolation would need a Unix user and token per environment, which isn't worth it on one host.
 
 ## Simlock facts (for spike 1)
 
@@ -146,7 +160,7 @@ Also found: two iOS 27.2 simulator runtimes are installed (24B8117 and the 24B91
 
 ## Remaining spikes (need the human and/or Linux hosts)
 
-1. **Simulator owner (part A done, see above; part B needs the T3 UI).** Compare the T3 SSH device host with Simlock (behind `tailscale serve`). Record streaming quality, input, `.app` install path, two agents in parallel, and cold-reboot recovery. Decide which one owns simulators, then write the decision here; artifact transfer rules follow from it.
+1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Still to check: Simlock and the virtual display after a cold reboot.
 2. **Spike 2 completion (TCC):** described above.
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;

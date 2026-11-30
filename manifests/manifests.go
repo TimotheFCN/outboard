@@ -17,6 +17,7 @@ var versionsJSON []byte
 // reports drift; nothing ever upgrades automatically.
 type Pinned struct {
 	Brew       map[string]string `json:"brew"`
+	NPM        map[string]string `json:"npm"`
 	Xcode      string            `json:"xcode"`
 	TCCHolders []string          `json:"tcc_holders"`
 }

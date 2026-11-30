@@ -173,6 +173,9 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 			r.add(Check{Name: "queue", Status: OK, Detail: "pueued LaunchAgent up; lanes " + strings.Join(lanes, " ")})
 		}
 	}
+	for _, c := range simlockChecks() {
+		r.add(c)
+	}
 	for _, c := range displayChecks() {
 		r.add(c)
 	}

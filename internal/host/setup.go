@@ -301,6 +301,7 @@ func steps(ctx context.Context, root mac.Root) []step {
 				return "selected, license accepted, first launch done", nil
 			},
 		},
+		simlockStep(),
 		displayStep(root),
 		{
 			name: "auto-login",

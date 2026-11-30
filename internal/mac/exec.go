@@ -65,7 +65,11 @@ func (r Root) BuildEnv(j *JobRecord, secrets map[string]string) ([]string, error
 
 		"OUTBOARD_ROOT": r.Dir,
 		"OUTBOARD_LANE": j.Spec.Lane,
-		"NO_COLOR":      "1",
+		// Simlock (the simulator owner) keeps leased simulators in its own
+		// device set; plain `xcrun simctl` cannot see them without
+		// `--set "$OUTBOARD_SIM_SET"`.
+		"OUTBOARD_SIM_SET": filepath.Join(home, ".simlock", "devices", "ios"),
+		"NO_COLOR":         "1",
 		// Jobs have no terminal: tell tools not to prompt (pnpm, expo,
 		// corepack) instead of hanging until cancelled.
 		"CI":                              "1",

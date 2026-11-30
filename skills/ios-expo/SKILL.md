@@ -86,22 +86,23 @@ After a `down` → `up`, relaunch the app (step 5): the dev client does **not** 
 
 ## 5. Install and launch in a simulator
 
-Use the simulator you were given. The simulator owner (T3 device host or Simlock) is still being decided, so don't boot extra simulators. Address it by UDID, never `booted`, since other agents share the Mac.
+Simulators belong to **Simlock**, reached through T3's device tools. Never boot one yourself with `simctl boot` or Simulator.app: Simlock caps the Mac at 2 simulators for memory.
+
+1. `device_open` on the `codebox-macbook` Simlock host gives you a lease. It takes about 75 s and reuses nothing: each lease is a fresh clone, and it is **deleted** when you `device_close`.
+2. Get the real UDID; the open result only gives a lease id. Run `<agent-device wrapper from the open result> devices --json` and take the device claimed by your session.
+3. Install the `.app` straight from its Mac path. `agent-device install` refuses Mac paths (it wants an upload from Linux), so go through outboard. Leased simulators live in Simlock's own device set, so `--set` is required; without it you get `Invalid device`:
 
 ```sh
 APP="$CACHE/expo-dev-client/$KEY/<Name>.app"
-outboard run --host --lane gui --wait 5m -- xcrun simctl install <udid> "$APP"
-outboard run --host --lane gui --wait 2m -- xcrun simctl launch --terminate-running-process <udid> <bundle-id> --initialUrl http://localhost:$PORT
+outboard run --host --lane gui --wait 5m --sh -- "xcrun simctl --set \"\$OUTBOARD_SIM_SET\" install $UDID '$APP'"
+outboard run --host --lane gui --wait 2m --sh -- "xcrun simctl --set \"\$OUTBOARD_SIM_SET\" launch --terminate-running-process $UDID <bundle-id> --initialUrl http://localhost:$PORT"
 ```
+
+4. Look and interact with `device_screenshot` and agent-device (`snapshot -i`, `press x y`). `snapshot -i` can miss controls in debug builds; tap by coordinates from a screenshot then.
+
+Only ever address **your** UDID. All agents share one Unix user and one Simlock token, so nothing technically stops you from touching another agent's simulator.
 
 Use `launch … --initialUrl`, not `simctl openurl <scheme>://expo-development-client/?url=…`. The URL route stops on an iOS "Open in …?" prompt that simctl cannot answer.
-
-To see the screen:
-
-```sh
-outboard run --lane gui --wait 1m -- xcrun simctl io <udid> screenshot build/shot.png   # written into your worktree's copy
-outboard pull build/shot.png /tmp/                                                       # then look at /tmp/shot.png
-```
 
 ## Pitfalls
 

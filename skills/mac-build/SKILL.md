@@ -57,6 +57,7 @@ outboard cancel <job>
 - Secrets: `--secret-env NAME` forwards `$NAME` without persisting it.
   Never put secrets in `--env` or in the command line.
 - Host-level commands that don't need your files: `--host`.
+- Simulators: lease one through T3's Simlock host (`device_open`), never `simctl boot`. Installing a Mac-built `.app` into it: see `ios-expo`, step 5 (`simctl --set "$OUTBOARD_SIM_SET"`).
 
 ## Errors to handle
 
