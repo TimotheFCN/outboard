@@ -264,6 +264,9 @@ func (w *Workspace) seed(repoID string) string {
 	return best.Key
 }
 
+// snapshotDates pins commit dates for snapshot commits (see snapshot).
+var snapshotDates = []string{"GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700000000 +0000"}
+
 func gitEnv(extra ...string) []string {
 	return append([]string{
 		"HOME=" + os.Getenv("HOME"),
@@ -407,12 +410,20 @@ func (w *Workspace) Snapshot(ctx context.Context, files, optIn, removed []string
 	if linuxHead != "" {
 		msg += "\n\nlinux-head: " + linuxHead
 	}
-	commit, err := w.git(ctx, w.Src(), nil, nil, "commit-tree", tree, "-m", msg)
+	// Fixed dates make the snapshot a pure function of tree and Linux HEAD,
+	// so a sync that changes nothing leaves HEAD (and its mtime) alone.
+	// Build scripts that watch .git/HEAD (vergen) would otherwise re-run
+	// on every sync: about 5 s per build on a GPUI app (docs/phase0.md).
+	commit, err := w.git(ctx, w.Src(), snapshotDates, nil, "commit-tree", tree, "-m", msg)
 	if err != nil {
 		return "", err
 	}
+	c := strings.TrimSpace(string(commit))
+	if cur, err := w.git(ctx, w.Src(), nil, nil, "rev-parse", "--verify", "-q", "HEAD"); err == nil && strings.TrimSpace(string(cur)) == c {
+		return tree, nil
+	}
 	// HEAD is per worktree; it also keeps the snapshot safe from gc.
-	if _, err := w.git(ctx, w.Src(), nil, nil, "update-ref", "--no-deref", "HEAD", strings.TrimSpace(string(commit))); err != nil {
+	if _, err := w.git(ctx, w.Src(), nil, nil, "update-ref", "--no-deref", "HEAD", c); err != nil {
 		return "", err
 	}
 	return tree, nil

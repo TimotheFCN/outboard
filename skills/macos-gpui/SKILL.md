@@ -33,7 +33,7 @@ Measured on [Zedis](https://github.com/vicanso/zedis) (GPUI + gpui-component, ab
 | **Fresh worktree** | **37.8–39.8 s** (all workspace crates recompile) | **7.2–8.0 s** |
 | One-line edit in a UI crate | 6.6 s | 6.6 s |
 
-The phase 1 target is a warm fresh-worktree rebuild under 20 s: met only through xcslot. Both runs end at a 5 s floor, because Zedis's build script embeds git info and re-runs whenever the copy's git `HEAD` changes, which happens on every sync.
+The phase 1 target is a warm fresh-worktree rebuild under 20 s: met only through xcslot. In that benchmark every build also recompiled the app crate (5 s), because Zedis's build script embeds git info and re-runs when the copy's git `HEAD` changes. Back then every sync wrote a new snapshot commit. Snapshots are now deterministic, so a sync that changes nothing leaves `HEAD` alone. A later run of the command above from two fresh worktrees took **1.5–1.9 s** wall (cargo 0.27 s).
 
 - `rust-toolchain.toml` is honoured. Jobs get rustup's `cargo`, which installs a pinned toolchain on first use (about 20 s).
 - `xcslot run --products-to` doesn't collect Cargo outputs. Use the target directory above.
@@ -55,7 +55,7 @@ It prints `{pid, window, title, bounds, screenshot, launch_s}`.
 - The app's stdout and stderr land in `shots/app.log`: pull it when the window doesn't show.
 - It exits 1 if the app exits early, shows no window before `TIMEOUT`, or every capture is blank.
 
-Measured with Zedis: window after 3.6 s (debug build), 6.4 s for the whole job, 1200×751 capture at 1×.
+Measured with Zedis from codebox-01: window after 3.7 s (debug build), 6.6 s for the whole job, 1200×751 capture at 1×.
 
 **Look at the screenshot.** A non-blank capture proves the app rendered, not that it rendered the right thing. Read the PNG and compare it with what the change should show.
 
@@ -73,5 +73,5 @@ To drive the UI (open a view, load fixtures), prefer the app's own flags or env 
 - Apps keep state in the agent account's home (`~/Library/Application Support/<app>`), shared by every agent and every run. Reset it explicitly if your check needs a first-run state.
 - The window may come up inactive (greyed traffic lights): apps launched from a background job aren't brought to the front. `screencapture -l` captures it anyway.
 - A debug GPUI binary is large. Linker warnings such as `__eh_frame section too large` are harmless.
-- A build script that watches git (vergen, `rerun-if-changed=.git/HEAD`) recompiles its crate after every sync, because outboard records each sync as a new commit in the copy.
+- A build script that watches git (vergen, `rerun-if-changed=.git/HEAD`) recompiles its crate whenever the synced content changes: outboard records each distinct sync as a commit in the copy.
 - Peekaboo isn't installed: it was evaluated and not adopted (docs/phase0.md).

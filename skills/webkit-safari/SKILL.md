@@ -60,7 +60,7 @@ It prints one JSON line per page: `{url, title, safari, result, screenshot[, err
 **Pages served from Linux.** Safari runs on the Mac, so tunnel your dev server first:
 
 ```sh
-outboard --json forward 5173 > /tmp/forward-5173.jsonl &    # Mac localhost:5173 -> this machine; wait for {"event":"up"}
+outboard --json forward 5173 > /tmp/forward-5173.jsonl &    # Mac localhost:5173 -> this machine; {"event":"up"} after ~6 s
 ```
 
 Point Safari at `localhost`, not at your Linux hostname. The tunnel works whatever the tailnet ACLs allow, and `localhost` is a secure context (service workers, `crypto.subtle`), as on your machine.

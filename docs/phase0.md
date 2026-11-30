@@ -195,7 +195,11 @@ Test bed: [Zedis](https://github.com/vicanso/zedis) at `6ff52b0`. It is a Redis 
 - **A shared target alone misses the < 20 s gate.** A new Linux worktree stamps every file with a new mtime, rsync carries those mtimes over, and Cargo's mtime-based fingerprints then recompile every workspace crate (36 s), even though the content is the same.
 - **xcslot fixes exactly that.** It rewrites only files whose content changed, so slot mtimes survive. No custom Rust slot manager is needed.
 - **Adopted:** `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target xcslot run -- cargo build`. Sources sit in the slot, and the build goes to the per-repo cache, which gives agents a known binary path for the gui lane. Locally, a fresh worktree took 6 s with this. `xcslot run --products-to` doesn't collect Cargo outputs.
-- **The 5 s floor is Zedis's own.** Its build script (vergen-git2) watches the copy's git `HEAD`, and every sync writes a new snapshot commit (`Dirty zedis-gui: the file …/worktrees/src1/HEAD has changed`). A project without such a build script drops to Cargo's no-op time (0.3 s).
+- **The 5 s floor came from outboard's snapshots.**
+  - Zedis's build script (vergen-git2) watches the copy's git `HEAD` (`Dirty zedis-gui: the file …/worktrees/src1/HEAD has changed`).
+  - Every sync wrote a new snapshot commit, dated "now", even when nothing changed.
+  - **Fixed:** snapshot commits now use fixed dates, so they depend only on the tree and the Linux `HEAD`, and `HEAD` isn't rewritten when it already matches. No-change rebuilds dropped from 5.1 s to 0.27 s (cargo).
+  - A later run of the skill's command from two fresh worktrees on codebox-01 took 1.5–1.9 s wall.
 - **Disk:** one debug target is 8.1 GB. A shared target is one per repo; an xcslot slot holding its own `target/` would be one per slot, up to 3.
 - **Jobs needed `cargo` on PATH.** Homebrew's rustup keeps its proxies in `/opt/homebrew/opt/rustup/bin`. The job PATH now includes that and `~/.cargo/bin` when they exist. This changes the job env once, so the next Xcode build re-plans once.
 - **Launch and capture** (gui lane, `skills/macos-gpui/app-shot.sh`): Zedis showed its window 3.6 s after launch. The whole job took 6.4 s, and the 1200×751 window capture was not blank, with the lid closed on the virtual display. The app kept its state in the agent's home between runs: the welcome dialog didn't come back.
