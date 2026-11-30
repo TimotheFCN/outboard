@@ -90,6 +90,14 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - It is a private API, so a macOS update may break it. Doctor's real screenshot through the gui lane is what catches that. The fallback is a dummy plug.
 - **Safari automation.** Setup runs `sudo safaridriver --enable`, which also ticks Develop → Allow Remote Automation. Safari keeps that setting in its sandboxed container, out of reach of `defaults`, so setup and doctor check it with a real WebDriver session opened from the gui lane. The gui lane (capacity 1) is what serializes Safari: it allows one automation session per user. outboard ships no Safari wrapper; the `webkit-safari` skill carries a curl + jq script that agents pass with `run --sh`.
 - **`doctor`** is strictly read-only. Its side effects are two throwaway probes *through the gui lane*: a screenshot, which is tested for blankness, and a Safari session that is opened and closed. The screenshot is the only honest check of the TCC grant, which is tied to the exact pueued binary and silently lost on upgrade, and of display rendering when the lid is closed.
+- **`upgrade TOOL`** is the only way a pinned tool changes (`setup` never upgrades, `doctor` never changes anything). In order:
+  1. Refuse unless every lane is idle and doctor (with its gui-lane probes) is green, so the smoke test can attribute what breaks.
+  2. `brew upgrade` the one formula (cleanup stays off, so the old keg remains), or `npm i -g tool@latest`.
+  3. Restart what runs it: pueued, the Simlock worker, or batt.
+  4. Smoke test: run one job per lane, then doctor again. Any check whose status got worse is a regression.
+  5. Only on success, pin. The binary embeds `manifests/versions.json`, so the host records the new pin in `state/pins.json`, an overlay that applies only while the embedded pin is still the version it replaced. `--manifest manifests/versions.json` patches the repo file in place, and once a release embeds the new pin the overlay entry goes inert.
+  
+  `--rollback` relinks the kept keg (or reinstalls the previous npm version) and drops the overlay entry. Xcode is out of scope: new versions go side by side via xcodes.
 - **`prune`** first evicts idle copies past a maximum age (14 days by default), then evicts least recently used copies until a free-space floor is met (50 GB by default). Free space comes from `statfs`, not `du`. A locked copy is never touched; the lock is re-taken before deleting. Linux clients name the copies whose worktree they deleted, since the Mac can't see that. Prune also removes:
   - worktree records in the per-repo common repos, followed by `git gc`;
   - repos with no copies left, unless their cache (Expo dev clients) was used recently;

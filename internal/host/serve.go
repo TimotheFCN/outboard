@@ -11,7 +11,7 @@ import (
 	"outboard/internal/proto"
 )
 
-// Serve handles `outboard mac setup|doctor` with the same envelope protocol
+// Serve handles `outboard mac setup|doctor|upgrade` with the same envelope protocol
 // as the other Mac-side ops: hello, one request line, one result line.
 func Serve(op string, stdin io.Reader, stdout io.Writer) int {
 	out := json.NewEncoder(stdout)
@@ -32,11 +32,17 @@ func Serve(op string, stdin io.Reader, stdout io.Writer) int {
 	line, _ := bufio.NewReader(stdin).ReadBytes('\n')
 	var req proto.Request
 	json.Unmarshal(line, &req)
+	ctx := context.Background()
+	if op == "upgrade" {
+		var uo UpgradeOptions
+		json.Unmarshal(req.Options, &uo)
+		out.Encode(proto.Envelope{Result: Upgrade(ctx, root, uo)})
+		return 0
+	}
 	var o Options
 	if len(req.Options) > 0 {
 		json.Unmarshal(req.Options, &o)
 	}
-	ctx := context.Background()
 	var rep *Report
 	if op == "setup" {
 		rep = Setup(ctx, root, o.DryRun)

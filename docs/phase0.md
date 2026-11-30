@@ -20,7 +20,7 @@ Target host: `codebox-macbook`, a Mac16,8 (M4 Pro, 24 GB) on macOS 27.2.1. It bo
 | Tailscale | Homebrew `tailscale` formula | Brief wants a system-daemon `tailscaled`; verify pre-login reachability after a cold boot |
 | sshd | Running | Linux nodes will reach it via Tailscale |
 
-## Spike 2: pueued, env, secrets, TCC (partly done)
+## Spike 2: pueued, env, secrets, TCC (done)
 
 Run against an isolated pueued (separate config, data dir and socket):
 
@@ -29,7 +29,16 @@ Run against an isolated pueued (separate config, data dir and socket):
 - **`pueued --daemonize` keeps inherited stdio open**, so a caller waiting on its output hangs forever. → Point stdio at a log file.
 - **pueue spawns each task in its own process group (pgid = the task's `sh`) and `pueue kill` kills the whole group.** → The wrapper stays in that group and cancel signals it (SIGTERM, then pueue's SIGKILL). Background children die too (checked).
 - pueue 4.0.5 JSON shapes: `{"Queued":{..}}`, `{"Running":{..}}`, `{"Done":{"result":"Success"|"Killed"|{"Failed":n}}}`, `"Locked"`. These are captured as test fixtures.
-- **Screenshot from a pueued started outside a LaunchAgent fails** (`could not create image from display`). Expected: Screen Recording isn't granted yet. **Still to do:** install pueued as a LaunchAgent, grant Screen Recording to it, take a screenshot through a job, cold-reboot, and repeat. Then upgrade pueue and check whether the grant survives. The brief expects a re-grant.
+- **Screenshot from a pueued started outside a LaunchAgent fails** (`could not create image from display`). Expected: Screen Recording isn't granted yet. Done since: pueued runs as a LaunchAgent with the grant, and doctor's gui-lane screenshot survived the cold reboot.
+- **TCC and pueue upgrades (2026-11-30): the grant does not survive.** pueue 4.0.5 is the newest release, so nothing could be upgraded for real. Instead, the two things an upgrade changes were tested one at a time, restoring the original each time; the queue was down about a minute per test:
+  - *Same binary, new keg path.* `opt/pueue` pointed at a copy of the keg (`Cellar/pueue/4.0.5_99`, identical cdhash). pueued started, but captures failed (`could not create image from display`). **TCC keys this grant on the resolved path**, and every `brew upgrade` installs a new keg path. Safari automation still worked, since it doesn't need Screen Recording.
+  - *Same path, new cdhash.* The bottle's own binary was re-signed ad hoc with another identifier; a source build of 4.0.5 behaved the same. **launchd refused to start it**: `OS_REASON_CODESIGNING`, AMFI "Launch Constraint Violation", ASP "Security policy would not allow process". The binary runs fine from a shell. Background Task Management records the agent by path only (`sfltool dumpbtm`).
+  - Restoring the original binary and path brought pueued and the grant back; the original is byte-identical to the cached bottle.
+- **Consequences:**
+  - `outboard upgrade pueue` always needs a human to re-grant Screen Recording, and might even need launchd's approval of a new binary; a real release will tell.
+  - `upgrade` therefore rolls back automatically when the smoke test regresses. `--keep` leaves the new version for a human to re-grant, then a plain `outboard upgrade pueue` validates and pins it.
+  - A possible fix: sign a copy of pueued with a stable local identity, at a stable path, so the grant would follow the certificate rather than the path and cdhash. Proposed, not done.
+- `outboard upgrade` was also exercised on mise (2026.11.14 → 2026.11.15): upgrade, smoke test, host pin and manifest patch took 22 s; rollback and re-upgrade worked too. `brew link` always links the newest keg, so rollback removes the rejected keg before relinking.
 
 ## xcslot seam (done)
 
@@ -223,7 +232,7 @@ A Developer ID binary would keep its TCC grants across updates (they key on the 
 ## Remaining spikes (need the human and/or Linux hosts)
 
 1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (untested until the next reboot).
-2. **Spike 2 completion (TCC):** described above.
+2. ~~**Spike 2 completion (TCC)**~~: done; the grant does not survive a pueue upgrade (spike 2 above).
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
    - time xcslot reading from the per-worktree copy (target: warm rebuild under 15 s);

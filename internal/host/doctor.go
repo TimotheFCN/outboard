@@ -13,7 +13,6 @@ import (
 
 	"outboard/internal/mac"
 	"outboard/internal/proto"
-	"outboard/manifests"
 )
 
 // Doctor checks the host without changing anything. The one side effect is
@@ -22,7 +21,7 @@ import (
 // the exact binary and silently disappear on upgrade).
 func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 	r := &Report{}
-	pinned := manifests.Versions()
+	pinned := pins(root) // embedded manifest + upgrades validated on this host
 
 	// Account and session.
 	if sh := loginShell(); sh == BrewBash {
@@ -117,7 +116,7 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 			r.add(Check{Name: "brew:" + name, Status: Fail, Detail: "not installed (pinned " + want + ")", Fix: "`outboard setup`"})
 		case strings.SplitN(have, "_", 2)[0] != want:
 			r.add(Check{Name: "brew:" + name, Status: Warn, Detail: fmt.Sprintf("%s installed, validated with %s", have, want),
-				Fix: "upgrades are explicit: run the smoke test (`make e2e`), then update manifests/versions.json"})
+				Fix: "upgrades are explicit: `outboard upgrade " + name + "` smoke-tests and pins"})
 		default:
 			r.add(Check{Name: "brew:" + name, Status: OK, Detail: have})
 		}
@@ -173,7 +172,7 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 			r.add(Check{Name: "queue", Status: OK, Detail: "pueued LaunchAgent up; lanes " + strings.Join(lanes, " ")})
 		}
 	}
-	for _, c := range simlockChecks() {
+	for _, c := range simlockChecks(pinned) {
 		r.add(c)
 	}
 	for _, c := range displayChecks() {
@@ -234,8 +233,14 @@ func brewVersions() map[string]string {
 	m := map[string]string{}
 	for _, l := range strings.Split(s, "\n") {
 		f := strings.Fields(l)
-		if len(f) >= 2 {
-			m[f[0]] = f[len(f)-1]
+		if len(f) < 2 {
+			continue
+		}
+		m[f[0]] = f[len(f)-1]
+		// Several kegs (an upgrade keeps the old one for --rollback): the
+		// version in use is the one opt/<name> points at.
+		if t, err := os.Readlink(filepath.Join("/opt/homebrew/opt", f[0])); err == nil && len(f) > 2 {
+			m[f[0]] = filepath.Base(t)
 		}
 	}
 	return m

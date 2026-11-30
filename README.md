@@ -10,15 +10,23 @@ Background: [project brief](outboard-project-brief.md) · [technical brief](outb
 
 ## Status
 
-Phase 1 (sync, run, jobs, logs, wait, cancel, pull, status, forward) and Phase 2 (setup, doctor, prune) work end to end, validated from a Linux host. Results:
+Phases 0–2 are done, and the four skills are written and dogfooded from a Linux host (Phase 3). Results, measured from codebox-01:
 
 | Workflow | Warm rebuild from a fresh worktree |
 | --- | --- |
-| IceCubesApp | 10.4 s |
-| CountriesSwiftUI | 2.5 s |
+| IceCubesApp (iOS) | 10.4 s |
+| CountriesSwiftUI (iOS) | 2.5 s |
 | Expo dev client (Dring) | 11 s |
+| Zedis (GPUI, Rust) | 7.2 s |
 
-Open: the simulator-owner decision (spike 1), the `gui` lane's display and TCC setup, and the `macos-gpui` and `webkit-safari` skills (Phase 3). See [docs/phase0.md](docs/phase0.md).
+| Check | Time |
+| --- | --- |
+| Real Safari in the gui lane: one page + screenshot | 1.4–2.5 s |
+| Playwright WebKit on the Mac | 2.4–3.5 s |
+| Launch and capture a GPUI app | 6.4 s |
+| Cold reboot to a green `doctor` | about 1 min |
+
+Simulators belong to Simlock, reached through T3's Simlock device host. Upgrading pueue loses the Screen Recording grant (TCC keys it on the keg path), so `outboard upgrade pueue` needs a human at the Mac. See [docs/phase0.md](docs/phase0.md).
 
 ## Usage (from a Linux worktree)
 
@@ -33,11 +41,12 @@ outboard forward 8081                                             # Mac localhos
 outboard doctor                                                   # read-only health check
 outboard setup                                                    # idempotent host setup (on a new Mac)
 outboard prune --dry-run                                          # what would be evicted
+outboard upgrade mise --manifest manifests/versions.json          # one pinned tool: upgrade, smoke-test, pin (or roll back)
 ```
 
-Lanes: `heavy` (1), `light` (4), `gui` (1). Exit codes: `69` means the Mac is unreachable (don't retry) and `75` means the worktree is busy. See [skills/mac-build](skills/mac-build/SKILL.md) for the agent-facing guide.
+Lanes: `heavy` (1), `light` (4), `gui` (1). Exit codes: `69` means the Mac is unreachable (don't retry) and `75` means the worktree is busy. Agent-facing guides: [mac-build](skills/mac-build/SKILL.md), [ios-expo](skills/ios-expo/SKILL.md), [macos-gpui](skills/macos-gpui/SKILL.md), [webkit-safari](skills/webkit-safari/SKILL.md).
 
-Configuration: `~/.config/outboard/config.json` → `{"host": "agent@codebox-macbook"}`. Per repo, `.outboard.json` → `{"xcode": "26.1", "include": [".env.ios"], "exclude": ["big-assets/"], "lane": "heavy"}`.
+Configuration: `~/.config/outboard/config.json` → `{"host": "codebox-macbook"}` (first-time setup of a Linux T3 Code environment: [docs/t3-code.md](docs/t3-code.md)). Per repo, `.outboard.json` → `{"xcode": "26.1", "include": [".env.ios"], "exclude": ["big-assets/"], "lane": "heavy"}`.
 
 ## Development
 

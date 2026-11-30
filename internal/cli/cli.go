@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +56,9 @@ Host
   status                       lanes, locks, disk, memory, Xcodes
   doctor [--no-screenshot]     read-only health check (real gui-lane screenshot for TCC)
   setup [--check]              bring the Mac to the documented state; lists human-only steps
+  upgrade TOOL [--check] [--keep] [--rollback] [--manifest FILE]
+                               upgrade one pinned tool, smoke-test, pin it or roll back
+                               (FILE: outboard's manifests/versions.json, patched on success)
   prune [--dry-run]            evict idle/deleted-worktree copies, old jobs and binaries
   install-remote               upload the Mac binary matching this version
   version
@@ -144,6 +148,8 @@ func Main(args []string) int {
 		return a.emit(h, func() { fmt.Fprintf(a.out, "installed outboard %s on %s (%s)\n", h.Version, a.t.Describe(), h.Root) })
 	case "setup", "doctor":
 		return a.cmdHost(ctx, cmd, rest)
+	case "upgrade":
+		return a.cmdUpgrade(ctx, rest)
 	case "prune":
 		return a.cmdPrune(ctx, rest)
 	}
@@ -175,7 +181,7 @@ func macMain(args []string) int {
 	if args[0] == "prune-auto" {
 		return mac.AutoPrune()
 	}
-	if args[0] == "setup" || args[0] == "doctor" {
+	if args[0] == "setup" || args[0] == "doctor" || args[0] == "upgrade" {
 		return host.Serve(args[0], os.Stdin, os.Stdout)
 	}
 	return mac.Serve(args[0], os.Stdin, os.Stdout)
@@ -796,6 +802,70 @@ func (a *app) cmdHost(ctx context.Context, cmd string, args []string) int {
 		return ExitFailed
 	}
 	return ExitOK
+}
+
+func (a *app) cmdUpgrade(ctx context.Context, args []string) int {
+	fs := newFlags("upgrade")
+	check := fs.Bool("check", false, "report what would happen, change nothing")
+	rollback := fs.Bool("rollback", false, "go back to the version before the last upgrade")
+	keep := fs.Bool("keep", false, "keep the new version even if the smoke test fails (default: roll back)")
+	manifest := fs.String("manifest", "", "after a pinned upgrade, update this versions.json (outboard's manifests/versions.json)")
+	var tool string
+	var flags []string
+	for _, x := range args { // the tool may come before or after the flags
+		if tool == "" && !strings.HasPrefix(x, "-") && (len(flags) == 0 || !strings.HasPrefix(flags[len(flags)-1], "--manifest") || strings.Contains(flags[len(flags)-1], "=")) {
+			tool = x
+			continue
+		}
+		flags = append(flags, x)
+	}
+	if fs.Parse(flags) != nil || tool == "" || fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: outboard upgrade TOOL [--check] [--keep] [--rollback] [--manifest FILE]")
+		return ExitUsage
+	}
+	opts, _ := json.Marshal(host.UpgradeOptions{Tool: tool, Check: *check, Rollback: *rollback, Keep: *keep})
+	var res host.UpgradeResult
+	if _, err := client.Call(ctx, a.t, "upgrade", proto.Request{Options: opts}, &res); err != nil {
+		return a.fail(err)
+	}
+	var merr error
+	if *manifest != "" && res.Pinned {
+		merr = patchManifest(*manifest, tool, res.Replaces, res.To)
+		if merr == nil {
+			res.Checks = append(res.Checks, host.Check{Name: "manifest", Status: host.Changed, Detail: fmt.Sprintf("%s: %s %s -> %s", *manifest, tool, res.Replaces, res.To)})
+		} else {
+			res.Checks = append(res.Checks, host.Check{Name: "manifest", Status: host.Fail, Detail: merr.Error()})
+			res.Healthy = false
+		}
+	}
+	a.emit(res, func() {
+		icons := map[string]string{host.OK: "ok  ", host.Changed: "set ", host.WouldChange: "todo", host.Warn: "WARN", host.Manual: "YOU ", host.Fail: "FAIL"}
+		for _, c := range res.Checks {
+			fmt.Fprintf(a.out, "%s %-18s %s\n", icons[c.Status], c.Name, c.Detail)
+			if c.Fix != "" && c.Status != host.OK && c.Status != host.Changed {
+				fmt.Fprintf(a.out, "     %-18s -> %s\n", "", c.Fix)
+			}
+		}
+		fmt.Fprintf(a.out, "upgrade %s: %s\n", tool, res.Summary)
+	})
+	if !res.Healthy {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+// patchManifest rewrites the one `"tool": "from"` pin in versions.json,
+// leaving the rest of the file (comments, order) untouched.
+func patchManifest(path, tool, from, to string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	re := regexp.MustCompile(`("` + regexp.QuoteMeta(tool) + `"\s*:\s*")` + regexp.QuoteMeta(from) + `"`)
+	if n := len(re.FindAllIndex(b, -1)); n != 1 {
+		return fmt.Errorf("expected one \"%s\": \"%s\" in %s, found %d", tool, from, path, n)
+	}
+	return os.WriteFile(path, re.ReplaceAll(b, []byte("${1}"+to+`"`)), 0o644)
 }
 
 func (a *app) cmdPrune(ctx context.Context, args []string) int {

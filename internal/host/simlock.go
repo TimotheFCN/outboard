@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"outboard/internal/mac"
 	"outboard/manifests"
 )
 
@@ -40,9 +41,9 @@ func simlockRunning() bool {
 
 // missingNPM lists pinned packages that are absent. A different installed
 // version is drift for doctor to report, never something setup upgrades.
-func missingNPM(have map[string]string) []string {
+func missingNPM(have map[string]string, pinned manifests.Pinned) []string {
 	var miss []string
-	for name, want := range manifests.Versions().NPM {
+	for name, want := range pinned.NPM {
 		if _, ok := have[name]; !ok {
 			miss = append(miss, name+"@"+want)
 		}
@@ -51,11 +52,11 @@ func missingNPM(have map[string]string) []string {
 	return miss
 }
 
-func simlockStep() step {
+func simlockStep(root mac.Root) step {
 	return step{
 		name: "simlock",
 		check: func() (bool, string) {
-			if miss := missingNPM(npmGlobals()); len(miss) > 0 {
+			if miss := missingNPM(npmGlobals(), pins(root)); len(miss) > 0 {
 				return false, "missing " + strings.Join(miss, ", ")
 			}
 			if !fileExists(launchAgentPath(simlockLabel)) || !simlockRunning() {
@@ -64,7 +65,7 @@ func simlockStep() step {
 			return true, "worker running; simlock and agent-device installed"
 		},
 		apply: func() (string, error) {
-			miss := missingNPM(npmGlobals())
+			miss := missingNPM(npmGlobals(), pins(root))
 			if len(miss) > 0 {
 				args := append([]string{"i", "-g"}, miss...)
 				if out, err := run(10*time.Minute, shim("npm"), args...); err != nil {
@@ -86,16 +87,16 @@ func simlockStep() step {
 	}
 }
 
-func simlockChecks() []Check {
+func simlockChecks(pinned manifests.Pinned) []Check {
 	have := npmGlobals()
 	var out []Check
-	for name, want := range manifests.Versions().NPM {
+	for name, want := range pinned.NPM {
 		switch got, ok := have[name]; {
 		case !ok:
 			out = append(out, Check{Name: "npm:" + name, Status: Fail, Detail: "not installed (pinned " + want + ")", Fix: "`outboard setup`"})
 		case got != want:
 			out = append(out, Check{Name: "npm:" + name, Status: Warn, Detail: got + " installed, validated with " + want,
-				Fix: "agent-device must match T3 on the Linux hosts; update manifests/versions.json after testing"})
+				Fix: "agent-device must match T3 on the Linux hosts; `outboard upgrade " + name + "` smoke-tests and pins"})
 		default:
 			out = append(out, Check{Name: "npm:" + name, Status: OK, Detail: got})
 		}
