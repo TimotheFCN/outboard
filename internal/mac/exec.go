@@ -44,6 +44,13 @@ func (r Root) BuildEnv(j *JobRecord, secrets map[string]string) ([]string, error
 		user = filepath.Base(home)
 	}
 	path := append([]string{}, CuratedPath...)
+	// rustup's proxies (cargo, rustc) honour rust-toolchain.toml per project.
+	// Homebrew's rustup keeps them out of /opt/homebrew/bin.
+	for _, d := range []string{filepath.Join(home, ".cargo", "bin"), "/opt/homebrew/opt/rustup/bin"} {
+		if dirExists(d) {
+			path = append([]string{d}, path...)
+		}
+	}
 	// mise shims resolve per-project tool versions (.node-version, pnpm via
 	// corepack + packageManager) from the job's working directory.
 	if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {

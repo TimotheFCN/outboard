@@ -1,0 +1,77 @@
+---
+name: macos-gpui
+description: Build, launch and visually check a native macOS desktop app (GPUI/Rust, or any Cargo or Xcode app) on the shared Mac from a Linux worktree with outboard. Covers warm Cargo builds in the heavy lane, launching the app in the gui lane, and a window screenshot that is checked for blank or black captures. Use when a task changes a macOS desktop app's UI or needs to see it run.
+---
+
+# Native macOS apps (GPUI) on the shared Mac
+
+Split of work:
+- **Mac, `heavy` lane:** `cargo build` through xcslot, into a target directory shared by every worktree of the repo.
+- **Mac, `gui` lane:** launch the binary, wait for its window, capture that window, quit. One job, a few seconds.
+- **Linux:** look at the pulled screenshot.
+
+Read `mac-build` first for lanes, `wait` and the exit codes.
+
+## 1. Build (heavy lane)
+
+```sh
+outboard --json run --lane heavy --wait 30m --sh -- \
+  'CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target xcslot run -- cargo build'
+# the binary: $OUTBOARD_REPO_CACHE/cargo-target/debug/<bin> (on the Mac)
+```
+
+Two pieces, both needed for warm builds from a fresh worktree:
+- **xcslot holds the sources.** A new Linux worktree gives every file a new mtime. Cargo then recompiles every workspace crate, even if the content is unchanged. xcslot mirrors your copy into a fixed-path slot and only rewrites files whose content changed, so mtimes survive.
+- **`$OUTBOARD_REPO_CACHE/cargo-target` holds the build.** It is one directory per repository, shared by all worktrees from all Linux hosts, at a path you know in the next job. Cargo locks it, and the heavy lane runs one build at a time.
+
+Measured on [Zedis](https://github.com/vicanso/zedis) (GPUI + gpui-component, about 1150 crates), debug build, wall times from codebox-01 including sync and queueing:
+
+| Build | Shared target only | Through xcslot |
+| --- | --- | --- |
+| Cold | 73.5 s | 70.8 s |
+| No change | 6.6 s | 7.0 s |
+| **Fresh worktree** | **37.8–39.8 s** (all workspace crates recompile) | **7.2–8.0 s** |
+| One-line edit in a UI crate | 6.6 s | 6.6 s |
+
+The phase 1 target is a warm fresh-worktree rebuild under 20 s: met only through xcslot. Both runs end at a 5 s floor, because Zedis's build script embeds git info and re-runs whenever the copy's git `HEAD` changes, which happens on every sync.
+
+- `rust-toolchain.toml` is honoured. Jobs get rustup's `cargo`, which installs a pinned toolchain on first use (about 20 s).
+- `xcslot run --products-to` doesn't collect Cargo outputs. Use the target directory above.
+- A debug target for an app this size is about 8 GB. Build release only when you measure performance: it is a separate, cold build of everything.
+
+## 2. Launch and capture (gui lane)
+
+`app-shot.sh`, next to this file, launches the app, waits for its first window, captures that window with `screencapture -l`, and checks the capture isn't blank. It retries for up to 5 s, then quits the app. It uses only macOS built-ins, and outboard doesn't ship it; you pass it as a script:
+
+```sh
+outboard --json run --lane gui --wait 3m --env OUT=shots/app.png --sh -- \
+  "APP=\$OUTBOARD_REPO_CACHE/cargo-target/debug/<bin>; $(cat <this skill>/app-shot.sh)" | jq -r .log_tail | grep '^{"pid"'
+outboard pull shots/app.png ./shots/
+```
+
+It prints `{pid, window, title, bounds, screenshot, launch_s}`.
+- `APP` is an executable or a `.app` bundle. Bundles go through LaunchServices (`open -n`), because sandboxed apps refuse to run their executable directly.
+- Env: `ARGS` (word-split), `OUT` (default `shots/app.png`, relative to your copy), `TIMEOUT` (window wait, default 30 s), `SETTLE` (default 1 s after the window appears), `KEEP=1` (leave the app running).
+- The app's stdout and stderr land in `shots/app.log`: pull it when the window doesn't show.
+- It exits 1 if the app exits early, shows no window before `TIMEOUT`, or every capture is blank.
+
+Measured with Zedis: window after 3.6 s (debug build), 6.4 s for the whole job, 1200×751 capture at 1×.
+
+**Look at the screenshot.** A non-blank capture proves the app rendered, not that it rendered the right thing. Read the PNG and compare it with what the change should show.
+
+To drive the UI (open a view, load fixtures), prefer the app's own flags or env (`ARGS=`, `--env`) over synthetic clicks. Clicks need the Accessibility grant, which the gui lane doesn't have.
+
+## Pitfalls
+
+- **Black or blank captures.** The usual causes:
+  - capturing before the first frame: `app-shot.sh` waits and retries;
+  - a lost Screen Recording grant (after a pueue upgrade);
+  - no rendering display: the lid is closed without the virtual display.
+  
+  `outboard doctor` checks both host causes with a real capture; tell the human what it reports.
+- **One GUI job at a time.** Only the `gui` lane may show windows; it is shared with Safari checks and simulator installs. Don't launch apps from `heavy` or `light`, and quit what you launch (`app-shot.sh` does unless `KEEP=1`).
+- Apps keep state in the agent account's home (`~/Library/Application Support/<app>`), shared by every agent and every run. Reset it explicitly if your check needs a first-run state.
+- The window may come up inactive (greyed traffic lights): apps launched from a background job aren't brought to the front. `screencapture -l` captures it anyway.
+- A debug GPUI binary is large. Linker warnings such as `__eh_frame section too large` are harmless.
+- A build script that watches git (vergen, `rerun-if-changed=.git/HEAD`) recompiles its crate after every sync, because outboard records each sync as a new commit in the copy.
+- Peekaboo isn't installed: it was evaluated and not adopted (docs/phase0.md).

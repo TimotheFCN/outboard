@@ -169,7 +169,46 @@ Findings:
 - A navigation to an unreachable server "succeeds" in WebDriver and lands on `safari-resource:/ErrorPage.html`. The skill's script turns that into exit 1.
 - Telling engines apart: Playwright's `Desktop Safari` device fakes the Mac UA everywhere. `navigator.platform` separates Linux from macOS, and `typeof ApplePaySession` (`function` only in Safari) and `typeof window.safari` (`object` only in Playwright's WebKit) separate Safari from Playwright's macOS WebKit.
 - safaridriver 27.2 also has `--bidi` and an `--mcp` stdio mode. Neither fits outboard's job model today (a job has no stdio channel back to the agent).
-- **Peekaboo is not adopted** (evaluated for `macos-gpui`, see below).
+- **Peekaboo is not adopted** (evaluated for `macos-gpui`; see the next section).
+
+## GPUI warm builds, spike 3 (2026-11-30, from codebox-01)
+
+Test bed: [Zedis](https://github.com/vicanso/zedis) at `6ff52b0`. It is a Redis GUI on GPUI and gpui-component, with a 5-crate workspace, about 1150 crates in total and rust-toolchain 1.98.1. Debug builds in the heavy lane; wall times are measured on Linux and include sync and queueing.
+
+| Build | Shared `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target` | `xcslot run -- cargo build` |
+| --- | --- | --- |
+| Cold | 73.5 s | 70.8 s |
+| No change | 6.6 s | 7.0 s |
+| Fresh worktree | 37.8 s, 39.8 s | **7.2 s, 8.0 s** |
+| One-line edit in `zedis-ui` | 6.6 s | 6.6 s |
+| Back to the first worktree | 1.4 s | 6.6 s |
+
+- **A shared target alone misses the < 20 s gate.** A new Linux worktree stamps every file with a new mtime, rsync carries those mtimes over, and Cargo's mtime-based fingerprints then recompile every workspace crate (36 s), even though the content is the same.
+- **xcslot fixes exactly that.** It rewrites only files whose content changed, so slot mtimes survive. No custom Rust slot manager is needed.
+- **Adopted:** `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target xcslot run -- cargo build`. Sources sit in the slot, and the build goes to the per-repo cache, which gives agents a known binary path for the gui lane. Locally, a fresh worktree took 6 s with this. `xcslot run --products-to` doesn't collect Cargo outputs.
+- **The 5 s floor is Zedis's own.** Its build script (vergen-git2) watches the copy's git `HEAD`, and every sync writes a new snapshot commit (`Dirty zedis-gui: the file …/worktrees/src1/HEAD has changed`). A project without such a build script drops to Cargo's no-op time (0.3 s).
+- **Disk:** one debug target is 8.1 GB. A shared target is one per repo; an xcslot slot holding its own `target/` would be one per slot, up to 3.
+- **Jobs needed `cargo` on PATH.** Homebrew's rustup keeps its proxies in `/opt/homebrew/opt/rustup/bin`. The job PATH now includes that and `~/.cargo/bin` when they exist. This changes the job env once, so the next Xcode build re-plans once.
+- **Launch and capture** (gui lane, `skills/macos-gpui/app-shot.sh`): Zedis showed its window 3.6 s after launch. The whole job took 6.4 s, and the 1200×751 window capture was not blank, with the lid closed on the virtual display. The app kept its state in the agent's home between runs: the welcome dialog didn't come back.
+
+## Peekaboo evaluation (2026-11-30)
+
+The brief suggests [Peekaboo](https://github.com/openclaw/Peekaboo) (MIT) for GUI checks. v4.9.10 (notarized, Developer ID "OpenClaw Foundation") was run from a scratch directory, never installed, against Calculator in the gui lane. The native baseline: a window ID from `CGWindowListCopyWindowInfo` (JXA), then `screencapture -o -l<id>`.
+
+| | Native | Peekaboo `see --no-elements --app` |
+| --- | --- | --- |
+| Capture time | 0.13 s | 0.36–0.75 s |
+| Output | 230×408 | 230×408, identical framing |
+| Processes left behind | none | 2 `peekaboo daemon` processes reparented to launchd (5 min idle timeout), outside pueue's process group, so `cancel` can't reach them |
+| Install and pinning | macOS built-ins | 37 MB binary; 3 releases in 16 days |
+
+**Not adopted.**
+- Capture, which is what the skill needs, is equally good natively.
+- Releases churn: v4 removed `peekaboo image`, which most docs still use.
+- Its bridge daemon outlives jobs, which breaks the gui lane's single-owner rule.
+- Its UI automation (click/type) needs Accessibility, granted to its own host process: another TCC holder to pin and re-grant.
+
+A Developer ID binary would keep its TCC grants across updates (they key on the team, not the cdhash), which is the one real advantage over ad-hoc-signed pueued. Revisit if agents need to drive GUIs rather than look at them. The `macos-gpui` skill's `app-shot.sh` uses the native path, plus a JXA blank check.
 
 ## Simlock facts (for spike 1)
 
@@ -188,7 +227,7 @@ Findings:
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
    - time xcslot reading from the per-worktree copy (target: warm rebuild under 15 s);
-   - time Cargo with a shared `CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target` against a fixed slot (target: under 20 s);
+   - ~~time Cargo with a shared `CARGO_TARGET_DIR` against a fixed slot~~: done (GPUI section above); xcslot + shared target, 7–8 s;
    - optional: build on a case-sensitive APFS volume with Xcode, CocoaPods and Cargo.
 4. ~~**Expo Metro**~~: done (see above): `ssh -R` per worktree port; `outboard forward` with auto-reconnect planned.
 

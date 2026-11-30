@@ -97,6 +97,11 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - Mac binaries not installed recently.
 - **`forward`** runs a dedicated, non-multiplexed `ssh -N -R` per set of ports, with `ExitOnForwardFailure`, keepalives, reconnect with backoff, and one JSON event per line. Fail-fast still applies at start: an offline Mac exits 69, and a port another worktree already holds is reported as such.
 
+## Desktop apps and Cargo
+
+- **Cargo builds** go through xcslot too (`CARGO_TARGET_DIR=$OUTBOARD_REPO_CACHE/cargo-target xcslot run -- cargo build`). A new Linux worktree gives every file a new mtime, which rsync carries over, and Cargo's mtime fingerprints then recompile every workspace crate. xcslot's slot only rewrites files whose content changed. The target directory lives in the per-repo cache, so the gui lane knows where the binary is. Measured in [phase0](phase0.md): 38 s vs 7 s for a fresh worktree of a GPUI app. Job PATH includes rustup's proxies, so `rust-toolchain.toml` is honoured.
+- **Launching and capturing** a desktop app happens in one gui-lane job: launch, wait for a window owned by the PID, `screencapture -l <window>`, check for blankness, quit. The script ships with the `macos-gpui` skill and uses only macOS built-ins. Peekaboo was evaluated and not adopted (phase0).
+
 ## Simulators
 
 Simlock owns every simulator (decided in [phase0](phase0.md), spike 1). It enforces the memory budget (`maxRunning: 2`), and agents reach it through T3's Simlock device host. outboard neither boots nor leases simulators. Its only part is to install and launch Mac-built apps into a leased simulator, via `simctl --set "$OUTBOARD_SIM_SET"` in the gui lane, so no `.app` ever travels to Linux.
