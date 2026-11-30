@@ -17,7 +17,7 @@ Phases 0–2 are done, and the four skills are written and dogfooded from a Linu
 | IceCubesApp (iOS) | 10.4 s |
 | CountriesSwiftUI (iOS) | 2.5 s |
 | Expo dev client (Dring) | 11 s |
-| Zedis (GPUI, Rust) | 7.2 s |
+| Zedis (GPUI, Rust) | 1.9 s |
 
 | Check | Time |
 | --- | --- |
