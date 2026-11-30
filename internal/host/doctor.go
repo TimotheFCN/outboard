@@ -181,6 +181,9 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 	}
 	if screenshot && qerr == nil {
 		r.add(screenshotCheck(ctx, root))
+		if managesDisplay(root) {
+			r.add(safariCheck(ctx, root))
+		}
 	}
 
 	// Resources.

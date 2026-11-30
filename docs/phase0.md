@@ -148,6 +148,29 @@ Rerun with two agents in parallel, each opening an "iPhone 17 Pro":
 
 **Decision: Simlock owns the simulators, through T3's Simlock host.** Do not add the SSH device host as well: it would boot simulators outside Simlock's 2-simulator cap. outboard's part is small: jobs get `OUTBOARD_SIM_SET`, and the skills document UDID lookup and `simctl --set` installs. Isolation rests on agents only addressing their own UDID. Real isolation would need a Unix user and token per environment, which isn't worth it on one host.
 
+## WebKit and Safari (2026-11-30, from codebox-01)
+
+Test bed: a tiny static site plus one Playwright test (`@playwright/test` 1.65.1), synced from codebox-01. Wall times are measured on Linux and include sync and queueing.
+
+| Tier | Step | Wall |
+| --- | --- | --- |
+| 1: Linux Playwright WebKit | `playwright install --with-deps webkit` / test cold / warm | 3.0 s / 1.4 s / 1.1 s |
+| 2: Mac Playwright WebKit, light lane | `pnpm install && playwright install webkit && playwright test`: first / again / fresh worktree | 3.5 s / 2.4 s / 2.5 s |
+| 2 | First run ever on the Mac, including the 90 MB WebKit download | 11.5 s |
+| 3: Safari, gui lane | one page (session, navigate, screenshot) | 1.4–2.5 s |
+| 3 | the same, started within ~10 s of the previous Safari job | ~10.6 s |
+| 3 | two pages in one job | 4.3 s |
+| 3 | `outboard pull` of a screenshot | 0.26 s |
+
+Findings:
+- **`sudo safaridriver --enable` works non-interactively** (`sudo -n`, the agent account is admin). It also ticks Develop → Allow Remote Automation. That setting lives in Safari's sandboxed container, which `defaults` can't read, so setup and doctor check it by opening a real session through the gui lane (about 1 s).
+- **Safari cooldown.** A new `safaridriver` started within about 10 s of the previous one exiting waits about 10 s for its first session, where it normally takes 0.4 s. Quitting Safari doesn't help, and neither does a different port. A second driver started while the first is still alive pays nothing, and one driver serves back-to-back sessions in 0.33 s. → The skill batches several URLs per job, and queued Safari jobs accept the cost. A persistent host-wide driver would avoid it, but it is long-lived state that a cancelled job can wedge with a stale session; not worth it for now.
+- A cancelled job kills `safaridriver`; Safari stays in automation mode, and the next session works.
+- A navigation to an unreachable server "succeeds" in WebDriver and lands on `safari-resource:/ErrorPage.html`. The skill's script turns that into exit 1.
+- Telling engines apart: Playwright's `Desktop Safari` device fakes the Mac UA everywhere. `navigator.platform` separates Linux from macOS, and `typeof ApplePaySession` (`function` only in Safari) and `typeof window.safari` (`object` only in Playwright's WebKit) separate Safari from Playwright's macOS WebKit.
+- safaridriver 27.2 also has `--bidi` and an `--mcp` stdio mode. Neither fits outboard's job model today (a job has no stdio channel back to the agent).
+- **Peekaboo is not adopted** (evaluated for `macos-gpui`, see below).
+
 ## Simlock facts (for spike 1)
 
 [simlock](https://github.com/callstackincubator/simlock) 0.9.0: `npm i -g simlock` (Node ≥ 22.13).

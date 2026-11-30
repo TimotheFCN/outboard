@@ -335,6 +335,7 @@ func steps(ctx context.Context, root mac.Root) []step {
 			},
 		},
 		screenLockStep(),
+		safariStep(ctx, root), // last: needs the queue, the display and an unlocked session
 	}
 }
 

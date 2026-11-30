@@ -13,7 +13,7 @@ import (
 )
 
 // Forward is one reverse tunnel: the Mac's localhost:MacPort reaches this
-// machine's localhost:LocalPort (e.g. Metro for one worktree).
+// machine's localhost:LocalPort (e.g. Metro or a web dev server for one worktree).
 type Forward struct {
 	LocalPort int `json:"local_port"`
 	MacPort   int `json:"mac_port"`
@@ -75,7 +75,7 @@ func RunForward(ctx context.Context, t Transport, fwds []Forward, events io.Writ
 		// timeout plus forward setup as up.
 		upTimer := time.AfterFunc(6*time.Second, func() {
 			emit(events, ForwardEvent{Time: time.Now().UTC(), Event: "up", Forwards: fwds,
-				Hint: "Mac localhost ports now reach this machine; after a reconnect, relaunch the app so it reconnects to Metro"})
+				Hint: "Mac localhost ports now reach this machine; after a reconnect, clients holding a connection (an Expo dev client on Metro) must reconnect or be relaunched"})
 		})
 		err := cmd.Wait()
 		wasUp := !upTimer.Stop()

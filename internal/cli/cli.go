@@ -47,7 +47,7 @@ Jobs
   logs JOB [--tail N|--full|--follow]
   wait JOB [--timeout 10m]     exit 0 succeeded, 1 failed, 3 still running
   cancel JOB                   stop the job (process group) and free the lock
-  forward PORT[:MACPORT]...     keep Mac localhost:MACPORT -> this machine's PORT (Metro), reconnecting
+  forward PORT[:MACPORT]...     keep Mac localhost:MACPORT -> this machine's PORT (Metro, dev servers), reconnecting
 Retrieval
   pull PATH [DEST]             fetch a build output from this worktree's copy
   pull --patch [--from DIR]    3-way apply Mac-side source changes; refuses on conflict
@@ -60,7 +60,7 @@ Host
   version
 
 Global flags: --json (or OUTBOARD_JSON=1) for machine-readable output.
-Lanes: heavy (1: builds, VMs later), light (4: quick tasks), gui (1: Safari, screenshots).
+Lanes: heavy (1: builds, VMs later), light (4: quick tasks), gui (1: Safari, desktop apps, screenshots).
 `
 
 type app struct {
