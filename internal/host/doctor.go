@@ -173,6 +173,9 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 			r.add(Check{Name: "queue", Status: OK, Detail: "pueued LaunchAgent up; lanes " + strings.Join(lanes, " ")})
 		}
 	}
+	for _, c := range displayChecks() {
+		r.add(c)
+	}
 	if screenshot && qerr == nil {
 		r.add(screenshotCheck(ctx, root))
 	}
@@ -280,12 +283,16 @@ func screenshotCheck(ctx context.Context, root mac.Root) Check {
 	if blank, why := isBlank(img); blank {
 		if lidClosed() {
 			return Check{Name: "screenshot", Status: Fail, Detail: "capture is blank (" + why + ") and the lid is closed: no display is rendering",
-				Fix: "GUI checks (Safari, desktop apps) need a rendering display: attach a headless display adapter (HDMI/USB-C dummy plug) or keep the lid open; then re-check Screen Recording for pueued"}
+				Fix: "GUI checks (Safari, desktop apps) need a rendering display: `outboard setup` installs a virtual one (" + displayLabel + "); a dummy plug or an open lid also work"}
 		}
 		return Check{Name: "screenshot", Status: Fail, Detail: "capture is blank (" + why + ")",
 			Fix: "Screen Recording not granted to pueued (captures come back wallpaper-only/black), or no display is rendering (lid closed without a dummy display)"}
 	}
 	b := img.Bounds()
+	if sessionLocked() {
+		return Check{Name: "screenshot", Status: Warn, Detail: fmt.Sprintf("%dx%d capture works, but it shows the lock screen", b.Dx(), b.Dy()),
+			Fix: "see session-lock"}
+	}
 	return Check{Name: "screenshot", Status: OK, Detail: fmt.Sprintf("non-blank %dx%d capture from the gui lane", b.Dx(), b.Dy())}
 }
 

@@ -85,7 +85,7 @@ func run(timeout time.Duration, name string, args ...string) (string, error) {
 	c.Stdout, c.Stderr = &out, &errb
 	err := c.Run()
 	s := strings.TrimSpace(out.String())
-	if err != nil && s == "" {
+	if s == "" { // some tools (sysadminctl) report on stderr even on success
 		s = strings.TrimSpace(errb.String())
 	}
 	return s, err

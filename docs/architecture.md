@@ -67,7 +67,7 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
 
 ## Host lifecycle (Phase 2)
 
-- **`setup`** runs the idempotent steps below, using the Brewfile and pinned versions embedded in the binary (`manifests/`). Each step checks first and changes only what differs. Steps only a human can do are reported as `YOU` with exact instructions, never faked: auto-login, the FileVault decision, the Screen Recording grant for pueued, and installing Xcode with an Apple ID.
+- **`setup`** runs the idempotent steps below, using the Brewfile and pinned versions embedded in the binary (`manifests/`). Each step checks first and changes only what differs. Steps only a human can do are reported as `YOU` with exact instructions, never faked: auto-login, the FileVault decision, the Screen Recording grant for pueued, turning off the screen lock (it needs the account password), and installing Xcode with an Apple ID.
   - Install packages with `brew bundle --no-upgrade`; nothing already installed is upgraded.
   - Make Homebrew bash 5 the login shell, with managed `~/.bashrc` and `~/.bash_profile`.
   - Configure mise and corepack.
@@ -78,6 +78,14 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - Turn off unattended App Store and macOS updates.
   - Set the batt charge limit.
   - Select Xcode, accept its license and run first launch.
+  - Install the virtual display, `dev.outboard.display` (below).
+- **Virtual display.** A lid-closed or monitor-less Mac renders nothing, so GUI jobs (Safari, desktop apps) and screenshots come back black. Rather than require a dummy HDMI plug, setup compiles a small helper (`internal/host/assets/vdisplay.m`, about 100 lines) with the Xcode toolchain and runs it as a LaunchAgent. It creates a 1920×1080 display through the private `CGVirtualDisplay` API, the one DeskPad and BetterDisplay use.
+  - With the lid closed, macOS treats the virtual display as external (clamshell mode). The built-in panel stays dark and the virtual display renders.
+  - While the lid is closed, the helper holds a display-sleep assertion and wakes the display if something slept it. The idle screen lock (which starts after display sleep) therefore never triggers. With the lid open it holds nothing.
+  - WindowServer keeps a removed virtual display around for a while, and a new one with the same identity fails until then. The helper removes its display cleanly on SIGTERM and falls back to a few spare serial numbers.
+  - Two related requirements: a lid script that runs `pmset displaysleepnow` must skip while `outboard-display` runs, and the session must be unlocked. A locked session only shows GUI jobs the lock screen, and nothing unlocks it remotely, so setup asks for `sysadminctl -screenLock off` (a human step, since it needs the password). With auto-login on, the lock adds no protection anyway.
+  - Doctor checks that the display is online and that the session is unlocked. A capture of the lock screen is reported as a warning, never as OK.
+  - It is a private API, so a macOS update may break it. Doctor's real screenshot through the gui lane is what catches that. The fallback is a dummy plug.
 - **`doctor`** is strictly read-only. Its one side effect is a throwaway screenshot taken *through the gui lane*, which is tested for blankness. That's the only honest check of the TCC grant, which is tied to the exact pueued binary and silently lost on upgrade, and of display rendering when the lid is closed.
 - **`prune`** first evicts idle copies past a maximum age (14 days by default), then evicts least recently used copies until a free-space floor is met (50 GB by default). Free space comes from `statfs`, not `du`. A locked copy is never touched; the lock is re-taken before deleting. Linux clients name the copies whose worktree they deleted, since the Mac can't see that. Prune also removes:
   - worktree records in the per-repo common repos, followed by `git gc`;

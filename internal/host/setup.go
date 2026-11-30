@@ -301,6 +301,7 @@ func steps(ctx context.Context, root mac.Root) []step {
 				return "selected, license accepted, first launch done", nil
 			},
 		},
+		displayStep(root),
 		{
 			name: "auto-login",
 			check: func() (bool, string) {
@@ -332,6 +333,7 @@ func steps(ctx context.Context, root mac.Root) []step {
 					", then `launchctl kickstart -k gui/" + uid() + "/" + pueuedLabel(root) + "`. Re-grant after every pueue upgrade. Verify with `outboard doctor`."
 			},
 		},
+		screenLockStep(),
 	}
 }
 
