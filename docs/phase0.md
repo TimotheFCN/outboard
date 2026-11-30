@@ -160,7 +160,7 @@ Rerun with two agents in parallel, each opening an "iPhone 17 Pro":
 
 ## Remaining spikes (need the human and/or Linux hosts)
 
-1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Still to check: Simlock and the virtual display after a cold reboot.
+1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (untested until the next reboot).
 2. **Spike 2 completion (TCC):** described above.
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
