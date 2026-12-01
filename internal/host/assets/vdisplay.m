@@ -11,8 +11,8 @@
 // black and the session never reaches its idle screen lock. With the lid open,
 // it holds nothing: the built-in panel sleeps as usual.
 //
-// Built by `outboard setup` with the Xcode toolchain; run by the LaunchAgent
-// dev.outboard.display. Usage: outboard-display [WIDTH HEIGHT]
+// Built by `outboard setup` with the Xcode toolchain; run as a service of the
+// outboard agent (assets/agent.m). Usage: outboard-display [WIDTH HEIGHT]
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>

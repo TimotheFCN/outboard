@@ -26,7 +26,7 @@ Phases 0–2 are done, and the four skills are written and dogfooded from a Linu
 | Launch and capture a GPUI app | 6.4 s |
 | Cold reboot to a green `doctor` | about 1 min |
 
-Simulators belong to Simlock, reached through T3's Simlock device host. Upgrading pueue loses the Screen Recording grant (TCC keys it on the keg path), so `outboard upgrade pueue` needs a human at the Mac. See [docs/phase0.md](docs/phase0.md).
+Simulators belong to Simlock, reached through T3's Simlock device host. Everything runs under one signed agent app, `Outboard.app`, which holds macOS's permissions. A human switches them on once, at setup (`outboard setup --permissions`), and upgrades and releases keep them ([macOS permissions](docs/architecture.md#macos-permissions-and-prompts)). See [docs/phase0.md](docs/phase0.md).
 
 ## Usage (from a Linux worktree)
 

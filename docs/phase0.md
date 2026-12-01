@@ -37,8 +37,23 @@ Run against an isolated pueued (separate config, data dir and socket):
 - **Consequences:**
   - `outboard upgrade pueue` always needs a human to re-grant Screen Recording, and might even need launchd's approval of a new binary; a real release will tell.
   - `upgrade` therefore rolls back automatically when the smoke test regresses. `--keep` leaves the new version for a human to re-grant, then a plain `outboard upgrade pueue` validates and pins it.
-  - A possible fix: sign a copy of pueued with a stable local identity, at a stable path, so the grant would follow the certificate rather than the path and cdhash. Proposed, not done.
+  - Fixed since (2026-12-01): grants now belong to Outboard.app, which runs pueued; see "One identity for macOS permissions" below.
 - `outboard upgrade` was also exercised on mise (2026.11.14 → 2026.11.15): upgrade, smoke test, host pin and manifest patch took 22 s; rollback and re-upgrade worked too. `brew link` always links the newest keg, so rollback removes the rejected keg before relinking.
+
+## One identity for macOS permissions (done, 2026-12-01)
+
+Goal: no prompt or approval after setup, and all of setup's approvals in one sitting. Design in [architecture](architecture.md) ("macOS permissions and prompts"); findings on macOS 27.2:
+
+- **Responsibility is inherited.** A LaunchAgent whose program is `Outboard.app/Contents/MacOS/Outboard` supervising `/bin/sleep`: `sudo launchctl procinfo <pid>` on the child reports `responsible path = …/Outboard.app/Contents/MacOS/Outboard`. The same holds for pueued under the agent, and so for every job. With the grant on the app, the pueued binary and its path no longer matter.
+- **TCC follows.** pueued under an ungranted dev copy of the app: doctor's capture failed (`could not create image from display`). tccd logged the request against the app's bundle id, and macOS showed "“Outboard” would like to record this computer's screen". The legacy pueued, which still holds its own grant, kept capturing.
+- **Signing without prompts.** A self-signed certificate (code-signing EKU, not trusted) in a dedicated keychain, imported with `-T /usr/bin/codesign` and a partition list: `codesign` signs with no dialog. The designated requirement is `identifier "…" and certificate leaf = H"…"`. `security create-keychain` doesn't add the keychain to the search list.
+- **Rebuilt binaries relaunch.** Rebuilding the agent, re-signing it and renaming it into place, then `launchctl kickstart -k`: launchd started it every time, three times. That is unlike the cargo-built pueued in spike 2 (overwritten in place, ad-hoc signed), which AMFI refused.
+- **LaunchServices decides what System Settings lists.** After `Outboard request`, tccd held records for the app, but the panes didn't list it while it lived in `/tmp`: "failed to find an Application URL for bundle ID", `kLSApplicationNotFoundErr`, and `open -b` failed too. From `~/Applications`, or a hidden directory such as `~/.obhidden`, it resolves. The live app, `~/.outboard/Outboard.app`, is listed in both panes, switched off, right after setup.
+- **The request shows both prompts:** "would like to record this computer's screen" and "would like to control this Mac and access your data". macOS 27 renames the Accessibility pane "Device Control and Data Access"; its URL is still `…?Privacy_Accessibility`. Both prompts come from `universalAccessAuthWarn`, and killing it dismisses them.
+- **Background items.** Each new label posted "App Background Activity: “<executable>” can run in the background", named after the executable, hence `Contents/MacOS/Outboard` rather than `outboard-agent`. `sfltool dumpbtm` (sudo; without sudo it waits on an admin dialog) showed the old prune agent at generation 7: its program path changed with every release.
+- **Re-confirmation.** `~/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist` exists, which is macOS's periodic "continue to allow screen recording?" state. Even root can't read it (TCC-protected), so outboard can't extend it; doctor's capture is the tripwire.
+- **sudo-only settings:** `DevToolsSecurity -enable` and `automationmodetool enable-automationmode-without-authentication` both work over `sudo -n`, with no GUI.
+- Migration on the live Mac: setup retired `dev.outboard.display` and `dev.outboard.prune` and installed `dev.outboard.agent` (display and prune under it). pueued stays on `dev.outboard.pueued`, with its old grant, until a human switches Outboard on. Doctor stayed green throughout, with a warning for the pending switch. In a dev root, the move was refused while a job ran, then done in 1.1 s once the lanes were idle.
 
 ## xcslot seam (done)
 
@@ -221,7 +236,7 @@ The brief suggests [Peekaboo](https://github.com/openclaw/Peekaboo) (MIT) for GU
 - Its bridge daemon outlives jobs, which breaks the gui lane's single-owner rule.
 - Its UI automation (click/type) needs Accessibility, granted to its own host process: another TCC holder to pin and re-grant.
 
-A Developer ID binary would keep its TCC grants across updates (they key on the team, not the cdhash), which is the one real advantage over ad-hoc-signed pueued. Revisit if agents need to drive GUIs rather than look at them. The `macos-gpui` skill's `app-shot.sh` uses the native path, plus a JXA blank check.
+A Developer ID binary would keep its TCC grants across updates (they key on the team, not the cdhash), which was the one real advantage over ad-hoc-signed pueued; Outboard.app's local certificate now does the same. Revisit if agents need to drive GUIs rather than look at them. The `macos-gpui` skill's `app-shot.sh` uses the native path, plus a JXA blank check.
 
 ## Simlock facts (for spike 1)
 
@@ -236,7 +251,7 @@ A Developer ID binary would keep its TCC grants across updates (they key on the 
 ## Remaining spikes (need the human and/or Linux hosts)
 
 1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (untested until the next reboot).
-2. ~~**Spike 2 completion (TCC)**~~: done; the grant does not survive a pueue upgrade (spike 2 above).
+2. ~~**Spike 2 completion (TCC)**~~: done. The grant didn't survive a pueue upgrade (spike 2 above), so grants now belong to Outboard.app ("One identity" above).
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;
    - time xcslot reading from the per-worktree copy (target: warm rebuild under 15 s);
@@ -248,5 +263,6 @@ The Linux side can be exercised as soon as a Linux host can SSH to the `agent` a
 
 ## Open items for the human
 
+- **Switch on Outboard, once.** At the Mac or over Screen Sharing: `outboard setup --permissions`, then turn on Outboard in the two panes it opens (Screen & System Audio Recording; Device Control and Data Access). The same run moves pueued under the agent. After that, pueue upgrades need nobody.
 - Test beds on codebox-01: `~/outboard-testbeds/{countries,icecubes}` (native iOS) and `~/projects/sipdoorbell` (Dring, Expo; next spike). Mac has mise + CocoaPods for it.
 - **Sign out of the App Store** once Xcode finishes, then `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch && sudo xcode-select -s /Applications/Xcode.app`.

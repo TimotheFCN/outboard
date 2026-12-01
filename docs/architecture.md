@@ -12,7 +12,7 @@ outboard <cmd> --json                              ~/.outboard/bin/<version>/out
   ├─ rsync --files-from        ──── ssh (mux) ───►   ├─ src/ (per-worktree copy)
   │                                                  ├─ snapshot base tree (snap.git)
   │                                                  └─ pueue add -g <lane> 'outboard mac exec --job J'
-  └─ wait/logs/cancel/pull     ──── ssh (mux) ───►        pueued (LaunchAgent) ─► exec wrapper ─► your command
+  └─ wait/logs/cancel/pull     ──── ssh (mux) ───►        Outboard.app agent ─► pueued ─► exec wrapper ─► your command
 ```
 
 One static Go binary plays both roles. Nothing on the Mac listens on a port: every Mac-side action is a short-lived `outboard mac <op>` process started over SSH, which reads one JSON request on stdin and writes JSON lines on stdout. Arguments never travel in argv, so nothing needs shell quoting and nothing shows up in `ps`.
@@ -67,20 +67,19 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
 
 ## Host lifecycle (Phase 2)
 
-- **`setup`** runs the idempotent steps below, using the Brewfile and pinned versions embedded in the binary (`manifests/`). Each step checks first and changes only what differs. Steps only a human can do are reported as `YOU` with exact instructions, never faked: auto-login, the FileVault decision, the Screen Recording grant for pueued, turning off the screen lock (it needs the account password), and installing Xcode with an Apple ID.
+- **`setup`** runs the idempotent steps below, using the Brewfile and pinned versions embedded in the binary (`manifests/`). Each step checks first and changes only what differs. Steps only a human can do are reported as `YOU` with exact instructions, never faked: auto-login, the FileVault decision, switching on Outboard's two permissions (below), turning off the screen lock (it needs the account password), and installing Xcode with an Apple ID.
   - Install packages with `brew bundle --no-upgrade`; nothing already installed is upgraded.
   - Make Homebrew bash 5 the login shell, with managed `~/.bashrc` and `~/.bash_profile`.
   - Configure mise and corepack.
   - Set xcslot's `maxConcurrent` to 1, matching the heavy lane.
-  - Run pueued as a LaunchAgent (`dev.outboard.pueued`) limited to the Aqua session, and create the lanes.
-  - Install a prune LaunchAgent that runs every 6 h.
   - Apply the 24/7 pmset profile; laptops have no `autorestart`.
   - Turn off unattended App Store and macOS updates.
   - Set the batt charge limit.
   - Select Xcode, accept its license and run first launch.
-  - Install the virtual display, `dev.outboard.display` (below).
+  - Turn on developer mode and password-free Automation Mode (sudo), so debuggers, test hosts and UI tests never wait on a password dialog.
+  - Build and sign `Outboard.app`, ask macOS for its permissions, and install its agent, `dev.outboard.agent` (below). The agent runs pueued (with the lanes), the virtual display and a prune loop (every 6 h).
   - Enable Safari automation (`sudo safaridriver --enable`), checked with a real session.
-- **Virtual display.** A lid-closed or monitor-less Mac renders nothing, so GUI jobs (Safari, desktop apps) and screenshots come back black. Rather than require a dummy HDMI plug, setup compiles a small helper (`internal/host/assets/vdisplay.m`, about 100 lines) with the Xcode toolchain and runs it as a LaunchAgent. It creates a 1920×1080 display through the private `CGVirtualDisplay` API, the one DeskPad and BetterDisplay use.
+- **Virtual display.** A lid-closed or monitor-less Mac renders nothing, so GUI jobs (Safari, desktop apps) and screenshots come back black. Rather than require a dummy HDMI plug, setup compiles a small helper (`internal/host/assets/vdisplay.m`, about 100 lines) with the Xcode toolchain and the agent runs it. It creates a 1920×1080 display through the private `CGVirtualDisplay` API, the one DeskPad and BetterDisplay use.
   - With the lid closed, macOS treats the virtual display as external (clamshell mode). The built-in panel stays dark and the virtual display renders.
   - While the lid is closed, the helper holds a display-sleep assertion and wakes the display if something slept it. The idle screen lock (which starts after display sleep) therefore never triggers. With the lid open it holds nothing.
   - macOS only enters clamshell mode on a lid or display sleep/wake event. After a boot with the lid already closed, the built-in panel stays online and can stay lit behind the lid. When the helper sees that, it runs `pmset displaysleepnow` (at most once a minute), and its next tick wakes the virtual display. Observed after the 2026-11-30 reboot test; the manual sleep/wake cycle fixed it.
@@ -89,11 +88,11 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - Doctor checks that the display is online and that the session is unlocked. A capture of the lock screen is reported as a warning, never as OK.
   - It is a private API, so a macOS update may break it. Doctor's real screenshot through the gui lane is what catches that. The fallback is a dummy plug.
 - **Safari automation.** Setup runs `sudo safaridriver --enable`, which also ticks Develop → Allow Remote Automation. Safari keeps that setting in its sandboxed container, out of reach of `defaults`, so setup and doctor check it with a real WebDriver session opened from the gui lane. The gui lane (capacity 1) is what serializes Safari: it allows one automation session per user. outboard ships no Safari wrapper; the `webkit-safari` skill carries a curl + jq script that agents pass with `run --sh`.
-- **`doctor`** is strictly read-only. Its side effects are two throwaway probes *through the gui lane*: a screenshot, which is tested for blankness, and a Safari session that is opened and closed. The screenshot is the only honest check of the TCC grant, which is tied to the exact pueued binary and silently lost on upgrade, and of display rendering when the lid is closed.
+- **`doctor`** is strictly read-only. Its side effects are two throwaway probes *through the gui lane*: a screenshot, which is tested for blankness, and a Safari session that is opened and closed. The screenshot is the only honest check of the Screen Recording grant and of display rendering when the lid is closed. Doctor also asks Outboard.app for its grants, through LaunchServices so that macOS checks the app's rather than the caller's.
 - **`upgrade TOOL`** is the only way a pinned tool changes (`setup` never upgrades, `doctor` never changes anything). In order:
   1. Refuse unless every lane is idle and doctor (with its gui-lane probes) is green, so the smoke test can attribute what breaks.
   2. `brew upgrade` the one formula (cleanup stays off, so the old keg remains), or `npm i -g tool@latest`.
-  3. Restart what runs it: pueued, the Simlock worker, or batt.
+  3. Restart what runs it: pueued (the agent restarts it at once), the Simlock worker, or batt.
   4. Smoke test: run one job per lane, then doctor again. Any check whose status got worse is a regression.
   5. Only on success, pin. The binary embeds `manifests/versions.json`, so the host records the new pin in `state/pins.json`, an overlay that applies only while the embedded pin is still the version it replaced. `--manifest manifests/versions.json` patches the repo file in place, and once a release embeds the new pin the overlay entry goes inert.
   
@@ -104,6 +103,36 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - old job records and finished pueue tasks;
   - Mac binaries not installed recently.
 - **`forward`** runs a dedicated, non-multiplexed `ssh -N -R` per set of ports, with `ExitOnForwardFailure`, keepalives, reconnect with backoff, and one JSON event per line. Fail-fast still applies at start: an offline Mac exits 69, and a port another worktree already holds is reported as such.
+
+## macOS permissions and prompts
+
+Rule: **one identity, one background item, ask once.** Everything a human must approve is asked for during setup, in one sitting, and nothing outboard does later makes macOS ask again: not upgrades, not releases, not rebuilds. Measured in [phase0](phase0.md) ("One identity for macOS permissions").
+
+- **One identity.** macOS attributes privacy permissions (Screen Recording, Accessibility, Local Network, Automation) to the *responsible* process: the one launchd started, which every child inherits. So the only LaunchAgent is `~/.outboard/Outboard.app/Contents/MacOS/Outboard`, a small supervisor (`internal/host/assets/agent.m`, about 290 lines) that runs pueued, the virtual display and the prune loop from `~/.outboard/agent/services.json`. Every job is attributed to Outboard, whatever binary it runs and whatever its path.
+  - Before this, the grant sat on pueued's keg path, and every `brew upgrade pueue` lost it (phase0, spike 2).
+  - The supervisor restarts a service that exits, with backoff. On SIGHUP it restarts only the services whose entry changed, so a release restarts prune and leaves pueued and its jobs alone. `agent/<name>.pid` records each pid; `upgrade` restarts pueued by signalling it.
+- **A stable signature.** Setup signs the app with a self-signed certificate kept in its own keychain, `~/.outboard-secrets/signing.keychain-db`, whose password sits next to it (0600). The keychain isn't in the search list. Setup creates both on first use, silently: the certificate needs no trust settings, and the key's partition list lets codesign use it without a keychain prompt. The grant's code requirement is then `identifier "dev.outboard.agent" and certificate leaf = H"…"`, which a rebuild keeps; an ad-hoc signature would pin the cdhash. Losing the keychain costs one re-grant.
+- **One background item.** "Background Items Added" appears whenever launchd first sees a label. Outboard installs one label, with a plist whose content never changes: its program is the app's fixed path, plist keys are written in sorted order, and per-release paths live in `services.json`. Previously, three labels, and the prune agent's per-release binary path re-registered it on every release.
+- **Ask once, with the switches ready.** `Outboard request` calls `CGRequestScreenCaptureAccess` and `AXIsProcessTrustedWithOptions(prompt)`. That shows macOS's two prompts once, and lists Outboard (switched off) under Screen & System Audio Recording and Accessibility, which macOS 27 calls "Device Control and Data Access". The human only flips two switches; nothing to find with "+". `outboard setup --permissions` repeats the request, opens each pane in turn, waits up to 10 minutes, and the same run moves pueued under the agent.
+  - Accessibility is asked for now, although no job needs it yet, so that driving UIs later costs no second trip to the Mac.
+  - Setup moves a legacy `dev.outboard.pueued` under the agent only once Outboard holds Screen Recording and the lanes are idle, so captures never stop working during the switch.
+- **sudo instead of dialogs.** Safari automation (`safaridriver --enable`), developer mode (`DevToolsSecurity -enable`) and password-free Automation Mode (`automationmodetool`) would otherwise each be a password dialog mid-job.
+
+| Prompt or notification | When it appears | How outboard handles it |
+| --- | --- | --- |
+| Screen Recording | first capture by an app without the grant | asked at setup for Outboard; kept across upgrades and rebuilds |
+| Accessibility | first UI control | asked at setup, together with Screen Recording |
+| Background Items Added | a new LaunchAgent label | one label, installed once, plist never rewritten |
+| Developer Tools Access (password) | debugger or test host attaches | `DevToolsSecurity -enable` at setup |
+| Automation Mode (password) | macOS UI tests start | `automationmodetool enable-automationmode-without-authentication` at setup |
+| Safari "Allow Remote Automation" | first WebDriver session | `safaridriver --enable` at setup |
+| Keychain "codesign wants to use key" | signing with a keychain key | key partition list set when the key is created |
+| Screen Recording "continue to allow?" | periodic re-confirmation (macOS 15+) | **open.** Only MDM can turn it off; its state file is unreadable even to root. Doctor's real capture would catch a capture it blocks. |
+| Local Network | first connection to a LAN address | **open.** It would be asked for Outboard (Info.plist has the usage string). No job reaches the LAN today; dev servers come through `forward` on localhost. |
+| Automation ("control System Events") | first Apple Event to an app | **open.** Per target app, so it can't be asked in advance; use Accessibility (CGEvent) instead of System Events. |
+| Background Items Added for Simlock | `simlock daemon install`, and node upgrades | **open.** Simlock's plist points at a versioned node path under mise, so each node upgrade is a new item. |
+
+Unattended, a missing grant shows its prompt on the Mac's screen, where nobody sees it. macOS draws it from `universalAccessAuthWarn`, and quitting that process dismisses it. Dev roots under `/tmp` get their own bundle id (`dev.outboard.agent.<hash>`), never touch the live grants, and use none: LaunchServices won't resolve an app in `/tmp`, so System Settings can't list it.
 
 ## Desktop apps and Cargo
 

@@ -59,13 +59,13 @@ Measured with Zedis from codebox-01: window after 3.7 s (debug build), 6.6 s for
 
 **Look at the screenshot.** A non-blank capture proves the app rendered, not that it rendered the right thing. Read the PNG and compare it with what the change should show.
 
-To drive the UI (open a view, load fixtures), prefer the app's own flags or env (`ARGS=`, `--env`) over synthetic clicks. Clicks need the Accessibility grant, which the gui lane doesn't have.
+To drive the UI (open a view, load fixtures), prefer the app's own flags or env (`ARGS=`, `--env`) over synthetic clicks. Clicks and keystrokes need Accessibility, which setup asks for on behalf of Outboard.app; `outboard doctor` shows whether it is on. Post CGEvents rather than scripting System Events: Apple Events to an app need their own approval, which can't be given in advance.
 
 ## Pitfalls
 
 - **Black or blank captures.** The usual causes:
   - capturing before the first frame: `app-shot.sh` waits and retries;
-  - a lost Screen Recording grant (after a pueue upgrade);
+  - Outboard.app's Screen Recording switched off (doctor's `permissions` check);
   - no rendering display: the lid is closed without the virtual display.
   
   `outboard doctor` checks both host causes with a real capture; tell the human what it reports.
