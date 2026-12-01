@@ -130,7 +130,7 @@ Rule: **one identity, one background item, ask once.** Everything a human must a
 | Screen Recording "continue to allow?" | periodic re-confirmation (macOS 15+) | **open.** Only MDM can turn it off; its state file is unreadable even to root. Doctor's real capture would catch a capture it blocks. |
 | Local Network | first connection to a LAN address | **open.** It would be asked for Outboard (Info.plist has the usage string). No job reaches the LAN today; dev servers come through `forward` on localhost. |
 | Automation ("control System Events") | first Apple Event to an app | **open.** Per target app, so it can't be asked in advance; use Accessibility (CGEvent) instead of System Events. |
-| Background Items Added for Simlock | `simlock daemon install`, and node upgrades | **open.** Simlock's plist points at a versioned node path under mise, so each node upgrade is a new item. |
+| Background Items Added for Simlock | `simlock daemon install`, and node upgrades | **open**, reported upstream ([simlock#2008](https://github.com/callstackincubator/simlock/issues/2008)). Simlock's plist points at a versioned node path under mise, so each node upgrade is a new item. |
 
 Unattended, a missing grant shows its prompt on the Mac's screen, where nobody sees it. macOS draws it from `universalAccessAuthWarn`, and quitting that process dismisses it. Dev roots under `/tmp` get their own bundle id (`dev.outboard.agent.<hash>`), never touch the live grants, and use none: LaunchServices won't resolve an app in `/tmp`, so System Settings can't list it.
 
