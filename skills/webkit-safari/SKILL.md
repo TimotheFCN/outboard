@@ -82,6 +82,7 @@ Playwright's macOS WebKit is not Safari. It shares WebCore and the macOS text st
 ## Pitfalls
 
 - **One Safari session at a time.** Safari allows a single WebDriver session per user, and the `gui` lane (capacity 1) serializes jobs. Never run Safari from `light` or `heavy`.
+- **A running build holds the worktree.** A Safari job from the same worktree waits for it ("worktree busy"). Start Safari checks before a long build, or from another worktree.
 - **Batch pages into one job.** A new `safaridriver` started within about 10 s of the previous one exiting waits out Safari's cooldown: about 10 s to create a session instead of 0.4 s. Queued Safari jobs pay this one after another. Put several URLs in one `URL`.
 - A cancelled job kills `safaridriver`. Safari stays open in automation mode, and the next session still works.
 - `session not created … Allow Remote Automation`: tell the human to run `outboard doctor`, then `outboard setup` (`sudo safaridriver --enable`). Doctor opens a real session.

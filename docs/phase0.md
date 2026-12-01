@@ -248,6 +248,24 @@ A Developer ID binary would keep its TCC grants across updates (they key on the 
 - **Capacity:** the default strategy is `resource`; `fixed` with `capacity.config.maxRunning: 2` matches the brief. The warm pool is on by default (`warmPool.enabled`), and the brief wants it off.
 - **Streaming** (`capabilities.stream.enabled`) is off by default. `update.check` defaults to true.
 
+## Phase 1 exit gate: concurrent clients (done, 2026-12-01)
+
+From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_ID`; only one Linux host exists), started at the same moment on fresh `git worktree`s, release c79ae14:
+
+| Job | Client | Lane | Queued | Run | State |
+| --- | --- | --- | --- | --- | --- |
+| CountriesSwiftUI build (xcslot) | A | heavy | 0.1 s | 14.8 s | succeeded |
+| Zedis `cargo build` (xcslot) | B | heavy | 14.4 s | 0.9 s | succeeded |
+| Safari check, example.com | B | gui | 0.1 s | 1.5 s | succeeded |
+| Zedis launch and capture | B | gui | 0.2 s | 5.5 s | succeeded |
+
+- **Lanes serialize.** B's build started 2 ms after A's ended, and the two gui jobs didn't overlap. The clients had separate workspaces; B's copy was seeded from a sibling (790 files in 0.85 s).
+- **Builds survive a disconnect.** SIGKILL on `outboard wait` and its ssh, 3 s into a build: the job kept running, and a second `wait` returned `succeeded`.
+- **Artifacts:** `pull build/Products` took 0.39 s for 8.2 MB (an arm64 app and its dSYM). The pulled screenshots were real images: Zedis 1200×751, Safari 1280×848.
+- **Offline fail-fast:** an unreachable host exits 69 after 5.0 s (the SSH connect timeout), with `mac_unreachable` and "do not retry".
+- doctor stayed at 34 ok.
+- Seen in passing: a gui job from the same worktree as a running build waits for that build's worktree lock (by design). In A's build, about 8.5 s passed between job start and xcodebuild's first log line, against 6.1 s of xcodebuild itself; not investigated yet.
+
 ## Remaining spikes (need the human and/or Linux hosts)
 
 1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (untested until the next reboot).
