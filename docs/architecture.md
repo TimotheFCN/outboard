@@ -77,6 +77,7 @@ Everything is rooted at `OUTBOARD_HOME` (default `~/.outboard`). The root has it
   - Set the batt charge limit.
   - Select Xcode, accept its license and run first launch.
   - Turn on developer mode and password-free Automation Mode (sudo), so debuggers, test hosts and UI tests never wait on a password dialog.
+  - Keep the gui lane's screen clear, for the agent account (`defaults`, no sudo): no reopening of apps at login (a reopened Safari refuses automation), no screen saver, no "quit unexpectedly" dialogs, and no window restoration when an app relaunches.
   - Build and sign `Outboard.app`, ask macOS for its permissions, and install its agent, `dev.outboard.agent` (below). The agent runs pueued (with the lanes), the virtual display and a prune loop (every 6 h).
   - Enable Safari automation (`sudo safaridriver --enable`), checked with a real session.
 - **Virtual display.** A lid-closed or monitor-less Mac renders nothing, so GUI jobs (Safari, desktop apps) and screenshots come back black. Rather than require a dummy HDMI plug, setup compiles a small helper (`internal/host/assets/vdisplay.m`, about 100 lines) with the Xcode toolchain and the agent runs it. It creates a 1920×1080 display through the private `CGVirtualDisplay` API, the one DeskPad and BetterDisplay use.

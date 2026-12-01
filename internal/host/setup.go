@@ -303,6 +303,7 @@ func steps(ctx context.Context, root mac.Root, o Options) []step {
 			},
 		},
 		windowRestoreStep(),
+		quietUIStep(),
 		screenLockStep(),
 		safariStep(ctx, root), // last: needs the queue, the display and an unlocked session
 	}

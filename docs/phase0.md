@@ -286,6 +286,12 @@ From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_
   - both retry once on the two session errors.
   
   With a normal Safari open, `safari.sh` took 3.3–3.6 s, and doctor stayed at 34 ok. Without the fix: a 30 s timeout, then a failure.
+- More settings for the agent account, in the `quiet-ui` step:
+  - screen saver off (`-currentHost com.apple.screensaver idleTime 0`); the display helper's assertion doesn't stop it;
+  - no crash dialogs (`com.apple.CrashReporter DialogType none`). On 27.2, a test app crashing with a window open showed no dialog even without the setting, and still wrote its `.ips` report: kept as a safeguard, unverified;
+  - no window restoration on relaunch (`-g NSQuitAlwaysKeepsWindows false`), so app launches are reproducible.
+  
+  Chrome and Terminal had been reopened at login too, at the same second as Safari.
 - Expected boot-to-green with the fix: about 77 s, the first doctor answer; the next reboot confirms it. Target: under 3 min.
 
 ## Remaining spikes (need the human and/or Linux hosts)

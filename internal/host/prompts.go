@@ -68,3 +68,57 @@ func windowRestoreStep() step {
 		},
 	}
 }
+
+// quietPref is one user default that keeps dialogs and overlays off the gui
+// lane's screen.
+type quietPref struct {
+	currentHost      bool
+	domain, key, typ string // typ: defaults write type flag (-bool, -int, -string)
+	value, want, why string // value as written; want as `defaults read` prints it
+}
+
+var quietPrefs = []quietPref{
+	{true, "com.apple.screensaver", "idleTime", "-int", "0", "0",
+		"no screen saver: the display helper keeps the display awake, but a screen saver would still cover captures"},
+	{false, "com.apple.CrashReporter", "DialogType", "-string", "none", "none",
+		"no \"quit unexpectedly\" dialogs left on screen by crashing apps under test; reports still land in ~/Library/Logs/DiagnosticReports"},
+	{false, "-g", "NSQuitAlwaysKeepsWindows", "-bool", "false", "0",
+		"apps don't restore last run's windows when relaunched, so each launch starts the same way"},
+}
+
+func (p quietPref) args(verb string) []string {
+	a := []string{}
+	if p.currentHost {
+		a = append(a, "-currentHost")
+	}
+	return append(a, verb, p.domain, p.key)
+}
+
+// quietUIStep sets quietPrefs for the agent account (no sudo).
+func quietUIStep() step {
+	return step{
+		name: "quiet-ui",
+		check: func() (bool, string) {
+			var off []string
+			for _, p := range quietPrefs {
+				v, _ := run(5*time.Second, "/usr/bin/defaults", p.args("read")...)
+				if strings.TrimSpace(v) != p.want {
+					off = append(off, p.domain+" "+p.key)
+				}
+			}
+			if len(off) > 0 {
+				return false, "not set: " + strings.Join(off, ", ")
+			}
+			return true, "no screen saver, no crash dialogs, no window restoration on relaunch"
+		},
+		apply: func() (string, error) {
+			for _, p := range quietPrefs {
+				args := append(p.args("write"), p.typ, p.value)
+				if out, err := run(10*time.Second, "/usr/bin/defaults", args...); err != nil {
+					return "", fmt.Errorf("defaults %s: %s", strings.Join(args, " "), out)
+				}
+			}
+			return "keeps dialogs and overlays off the gui lane's screen", nil
+		},
+	}
+}
