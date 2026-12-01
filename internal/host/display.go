@@ -37,9 +37,19 @@ func displayStamp(root mac.Root) string { return displayBin(root) + ".src" }
 // (OUTBOARD_HOME elsewhere) must not add a second one.
 func managesDisplay(root mac.Root) bool { return labelSuffix(root) == "" }
 
-func displayAgentRunning() bool {
+// displayRunning reports outboard-display up: under the agent, or (before
+// migration) as its own legacy LaunchAgent.
+func displayRunning(root mac.Root) bool {
+	if servicePID(root, "display") != 0 {
+		return true
+	}
 	out, err := run(5*time.Second, "/bin/launchctl", "print", "gui/"+uid()+"/"+displayLabel)
 	return err == nil && strings.Contains(out, "state = running")
+}
+
+func displayBuilt(root mac.Root) bool {
+	stamp, _ := os.ReadFile(displayStamp(root))
+	return string(stamp) == displaySrcHash() && fileExists(displayBin(root))
 }
 
 // virtualDisplayOnline reports whether WindowServer sees the virtual display.
@@ -64,6 +74,8 @@ func screenLockOff() (bool, string) {
 	return strings.Contains(line, "screenLock is off"), line
 }
 
+// displayStep builds outboard-display; the agent runs it (agentStep), and
+// restarts it when the source changes (its service "rev").
 func displayStep(root mac.Root) step {
 	return step{
 		name: "virtual-display",
@@ -71,15 +83,8 @@ func displayStep(root mac.Root) step {
 			if !managesDisplay(root) {
 				return true, "host-wide; managed by the default root"
 			}
-			stamp, _ := os.ReadFile(displayStamp(root))
-			plist, err := os.ReadFile(launchAgentPath(displayLabel))
-			switch {
-			case string(stamp) != displaySrcHash() || !fileExists(displayBin(root)):
+			if !displayBuilt(root) {
 				return false, "outboard-display not built"
-			case err != nil || !strings.Contains(string(plist), displayBin(root)):
-				return false, "no " + displayLabel + " LaunchAgent"
-			case !displayAgentRunning():
-				return false, displayLabel + " not running"
 			}
 			return true, "1920x1080 virtual display; kept awake while the lid is closed"
 		},
@@ -100,13 +105,7 @@ func displayStep(root mac.Root) step {
 			if err := os.WriteFile(displayStamp(root), []byte(displaySrcHash()), 0o644); err != nil {
 				return "", err
 			}
-			plist := launchAgentPlist(displayLabel, []string{bin}, root.Path("display.log"),
-				map[string]any{"KeepAlive": true, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive"})
-			if err := installAgent(displayLabel, plist); err != nil {
-				return "", err
-			}
-			time.Sleep(2 * time.Second) // let launchd start it before the re-check
-			return "no dummy plug needed", nil
+			return "no dummy plug needed; runs under the agent", nil
 		},
 	}
 }
@@ -124,14 +123,14 @@ func screenLockStep() step {
 }
 
 // displayChecks are doctor's read-only view of the same thing.
-func displayChecks() []Check {
+func displayChecks(root mac.Root) []Check {
 	var out []Check
 	switch {
-	case displayAgentRunning() && virtualDisplayOnline():
-		out = append(out, Check{Name: "display", Status: OK, Detail: "virtual display online (" + displayLabel + ")"})
+	case displayRunning(root) && virtualDisplayOnline():
+		out = append(out, Check{Name: "display", Status: OK, Detail: "virtual display online (outboard-display)"})
 	case lidClosed():
 		out = append(out, Check{Name: "display", Status: Fail, Detail: "lid closed and no virtual display: nothing renders",
-			Fix: "`outboard setup` installs " + displayLabel + " (or attach a dummy display plug)"})
+			Fix: "`outboard setup` runs outboard-display under the agent (or attach a dummy display plug)"})
 	default:
 		out = append(out, Check{Name: "display", Status: Warn, Detail: "no virtual display; GUI jobs depend on the built-in panel staying awake",
 			Fix: "`outboard setup`"})

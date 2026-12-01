@@ -139,7 +139,9 @@ func Upgrade(ctx context.Context, root mac.Root, o UpgradeOptions) *UpgradeResul
 	if res.To == "" {
 		return fail("target", "could not find the latest version of "+o.Tool, "")
 	}
-	tcc := isTCCHolder(o.Tool)
+	// Under Outboard.app, pueued holds no grant of its own; only the legacy
+	// dev.outboard.pueued LaunchAgent does.
+	tcc := isTCCHolder(o.Tool) && !pueuedSupervised(root)
 	validateOnly := false
 	if res.To == res.From {
 		if pinOf(p, res.Kind, o.Tool) == res.From {
@@ -154,7 +156,7 @@ func Upgrade(ctx context.Context, root mac.Root, o UpgradeOptions) *UpgradeResul
 		res.add(Check{Name: "target", Status: OK, Detail: fmt.Sprintf("%s %s -> %s (pinned %s)", o.Tool, res.From, res.To, pinOf(p, res.Kind, o.Tool))})
 		if tcc {
 			res.add(Check{Name: "tcc", Status: Warn, Detail: "upgrading " + o.Tool + " drops pueued's Screen Recording grant: TCC keys it on the keg path, which every upgrade changes (verified 2026-11-30)",
-				Fix: "run with --keep while someone can re-grant at the Mac; without --keep the failed smoke test rolls it back"})
+				Fix: "move pueued under Outboard.app first (" + grantFix(root) + " Then `outboard setup`.) Or run with --keep while someone can re-grant at the Mac; without --keep the failed smoke test rolls it back"})
 		}
 	}
 
@@ -397,7 +399,19 @@ func brewRelink(tool, version string) error {
 func restartFor(ctx context.Context, root mac.Root, tool string) (string, error) {
 	switch tool {
 	case "pueue":
-		// launchd throttles respawns after a failed start (about 10 s), so
+		if pueuedSupervised(root) {
+			if err := restartService(root, "pueued"); err != nil {
+				return "", err
+			}
+			for i := 0; i < 50; i++ {
+				if _, err := root.Pueue().Status(ctx); err == nil {
+					return "restarted pueued under " + agentLabel(root), nil
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			return "", fmt.Errorf("pueued did not come back after the restart (see %s and %s)", root.Path("agent.log"), root.Path("pueue", "pueued.log"))
+		}
+		// Legacy LaunchAgent. launchd throttles respawns after a failed start (about 10 s), so
 		// try a few times. A pueued that never comes back is what a binary
 		// macOS refuses to launch looks like (see docs/phase0.md, TCC).
 		label := pueuedLabel(root)

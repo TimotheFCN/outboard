@@ -181,6 +181,12 @@ func macMain(args []string) int {
 	if args[0] == "prune-auto" {
 		return mac.AutoPrune()
 	}
+	if args[0] == "prune-loop" { // a service of the outboard agent
+		for {
+			mac.AutoPrune()
+			time.Sleep(6 * time.Hour)
+		}
+	}
 	if args[0] == "setup" || args[0] == "doctor" || args[0] == "upgrade" {
 		return host.Serve(args[0], os.Stdin, os.Stdout)
 	}
@@ -780,10 +786,11 @@ func (a *app) cmdHost(ctx context.Context, cmd string, args []string) int {
 	fs := newFlags(cmd)
 	check := fs.Bool("check", false, "setup: report what would change, change nothing")
 	noShot := fs.Bool("no-screenshot", false, "doctor: skip the gui-lane screenshot")
+	perms := fs.Bool("permissions", false, "setup: open System Settings and wait (up to 10 min) for a human to switch on Outboard's permissions")
 	if fs.Parse(args) != nil {
 		return ExitUsage
 	}
-	opts, _ := json.Marshal(host.Options{DryRun: *check, Screenshot: !*noShot})
+	opts, _ := json.Marshal(host.Options{DryRun: *check, Screenshot: !*noShot, Permissions: *perms})
 	var rep host.Report
 	if _, err := client.Call(ctx, a.t, cmd, proto.Request{Options: opts}, &rep); err != nil {
 		return a.fail(err)

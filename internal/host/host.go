@@ -154,6 +154,9 @@ func pmsetValues() map[string]string {
 type Options struct {
 	DryRun     bool `json:"dry_run,omitempty"`
 	Screenshot bool `json:"screenshot,omitempty"`
+	// Permissions (setup): ask macOS for Outboard's permissions again, open
+	// System Settings, and wait up to 10 min for a human to switch them on.
+	Permissions bool `json:"permissions,omitempty"`
 }
 
 // wantPower is the 24/7 pmset profile. Laptops have no autorestart setting

@@ -45,7 +45,7 @@ func Serve(op string, stdin io.Reader, stdout io.Writer) int {
 	}
 	var rep *Report
 	if op == "setup" {
-		rep = Setup(ctx, root, o.DryRun)
+		rep = Setup(ctx, root, o)
 	} else {
 		rep = Doctor(ctx, root, o.Screenshot)
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,13 +29,14 @@ type step struct {
 
 // Setup brings the host to the documented state. With dryRun it only
 // reports what would change. It never upgrades anything already installed.
-func Setup(ctx context.Context, root mac.Root, dryRun bool) *Report {
+func Setup(ctx context.Context, root mac.Root, o Options) *Report {
 	r := &Report{}
+	dryRun := o.DryRun
 	if !canSudo() && !dryRun {
 		r.add(Check{Name: "sudo", Status: Warn, Detail: "sudo needs a password; system-level steps will be listed as manual",
 			Fix: "run `outboard setup` from a session where `sudo -n true` works, or apply the manual steps"})
 	}
-	for _, s := range steps(ctx, root) {
+	for _, s := range steps(ctx, root, o) {
 		ok, detail := s.check()
 		switch {
 		case ok:
@@ -60,7 +62,7 @@ func Setup(ctx context.Context, root mac.Root, dryRun bool) *Report {
 	return r
 }
 
-func steps(ctx context.Context, root mac.Root) []step {
+func steps(ctx context.Context, root mac.Root, o Options) []step {
 	brewfile := filepath.Join(os.TempDir(), "outboard-Brewfile")
 	return []step{
 		{
@@ -148,62 +150,6 @@ func steps(ctx context.Context, root mac.Root) []step {
 				b, _ := json.MarshalIndent(cfg, "", "  ")
 				os.MkdirAll(filepath.Dir(xcslotConfigPath()), 0o755)
 				return "matches heavy lane", os.WriteFile(xcslotConfigPath(), append(b, '\n'), 0o644)
-			},
-		},
-		{
-			name: "queue",
-			check: func() (bool, string) {
-				if !fileExists(launchAgentPath(pueuedLabel(root))) {
-					return false, "no pueued LaunchAgent"
-				}
-				st, err := root.Pueue().Status(ctx)
-				if err != nil {
-					return false, "pueued not reachable"
-				}
-				for name, want := range proto.DefaultLaneCapacity {
-					if g, ok := st.Groups[name]; !ok || g.Parallel != want {
-						return false, "lanes not configured"
-					}
-				}
-				return true, "pueued LaunchAgent " + pueuedLabel(root) + " with lanes heavy=1 light=4 gui=1"
-			},
-			apply: func() (string, error) {
-				if err := root.WritePueueConfig(); err != nil {
-					return "", err
-				}
-				label := pueuedLabel(root)
-				plist := launchAgentPlist(label, []string{pueuedBin(), "--config", root.Path("pueue", "pueue.yml")}, root.Path("pueue", "pueued.log"),
-					map[string]any{"KeepAlive": true, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive"})
-				if err := installAgent(label, plist); err != nil {
-					return "", err
-				}
-				for i := 0; i < 50; i++ {
-					if _, err := root.Pueue().Status(ctx); err == nil {
-						break
-					}
-					time.Sleep(200 * time.Millisecond)
-				}
-				if err := root.EnsureLanes(ctx, proto.DefaultLaneCapacity); err != nil {
-					return "", err
-				}
-				return "runs in the Aqua session so jobs get GUI/TCC access", nil
-			},
-		},
-		{
-			name: "prune-timer",
-			check: func() (bool, string) {
-				b, err := os.ReadFile(launchAgentPath(pruneLabel(root)))
-				return err == nil && strings.Contains(string(b), installedBin(root)) && fileExists(installedBin(root)), "prune every 6 h"
-			},
-			apply: func() (string, error) {
-				self, err := installSelf(root)
-				if err != nil {
-					return "", err
-				}
-				label := pruneLabel(root)
-				plist := launchAgentPlist(label, []string{self, "mac", "prune-auto"}, root.Path("prune.log"),
-					map[string]any{"StartInterval": 6 * 3600, "EnvironmentVariables": map[string]string{"OUTBOARD_HOME": root.Dir}})
-				return "evicts idle workspaces by age and free-space floor", installAgent(label, plist)
 			},
 		},
 		{
@@ -302,7 +248,39 @@ func steps(ctx context.Context, root mac.Root) []step {
 			},
 		},
 		simlockStep(root),
+		devToolsStep(),
+		automationModeStep(),
+		// Outboard.app before the agent that runs from it; permissions
+		// before the agent step, which moves pueued once they're granted.
+		appStep(ctx, root),
 		displayStep(root),
+		permissionsStep(root, o),
+		agentStep(ctx, root),
+		{
+			name: "queue",
+			check: func() (bool, string) {
+				st, err := root.Pueue().Status(ctx)
+				if err != nil {
+					return false, "pueued not reachable"
+				}
+				for name, want := range proto.DefaultLaneCapacity {
+					if g, ok := st.Groups[name]; !ok || g.Parallel != want {
+						return false, "lanes not configured"
+					}
+				}
+				where := "under " + agentLabel(root)
+				if !pueuedSupervised(root) {
+					where = "on the legacy " + pueuedLabel(root)
+				}
+				return true, "pueued " + where + "; lanes heavy=1 light=4 gui=1"
+			},
+			apply: func() (string, error) {
+				if _, err := root.Pueue().Status(ctx); err != nil {
+					return "", fmt.Errorf("pueued not reachable: see the agent step and %s", root.Path("pueue", "pueued.log"))
+				}
+				return "lanes", root.EnsureLanes(ctx, proto.DefaultLaneCapacity)
+			},
+		},
 		{
 			name: "auto-login",
 			check: func() (bool, string) {
@@ -321,17 +299,6 @@ func steps(ctx context.Context, root mac.Root) []step {
 			},
 			manual: func() string {
 				return "decision: FileVault must be off on the agent volume for unattended reboot recovery (no personal data or Apple ID on this account); see docs/architecture.md"
-			},
-		},
-		{
-			name: "screen-recording",
-			check: func() (bool, string) {
-				c := screenshotCheck(ctx, root)
-				return c.Status == OK, c.Detail
-			},
-			manual: func() string {
-				return "human step: System Settings → Privacy & Security → Screen & System Audio Recording (and Accessibility) → add " + pueuedBin() +
-					", then `launchctl kickstart -k gui/" + uid() + "/" + pueuedLabel(root) + "`. Re-grant after every pueue upgrade. Verify with `outboard doctor`."
 			},
 		},
 		screenLockStep(),
@@ -390,7 +357,13 @@ func launchAgentPlist(label string, args []string, logPath string, extra map[str
 	b.WriteString("  </array>\n  <key>RunAtLoad</key><true/>\n")
 	b.WriteString("  <key>StandardOutPath</key><string>" + xmlEsc(logPath) + "</string>\n")
 	b.WriteString("  <key>StandardErrorPath</key><string>" + xmlEsc(logPath) + "</string>\n")
-	for k, v := range extra {
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // stable content: a rewritten plist that differs is a new background item to macOS
+	for _, k := range keys {
+		v := extra[k]
 		b.WriteString("  <key>" + xmlEsc(k) + "</key>")
 		switch x := v.(type) {
 		case bool:
@@ -405,8 +378,13 @@ func launchAgentPlist(label string, args []string, logPath string, extra map[str
 			b.WriteString("<string>" + xmlEsc(x) + "</string>\n")
 		case map[string]string:
 			b.WriteString("\n  <dict>\n")
-			for mk, mv := range x {
-				b.WriteString("    <key>" + xmlEsc(mk) + "</key><string>" + xmlEsc(mv) + "</string>\n")
+			mks := make([]string, 0, len(x))
+			for mk := range x {
+				mks = append(mks, mk)
+			}
+			sort.Strings(mks)
+			for _, mk := range mks {
+				b.WriteString("    <key>" + xmlEsc(mk) + "</key><string>" + xmlEsc(x[mk]) + "</string>\n")
 			}
 			b.WriteString("  </dict>\n")
 		}

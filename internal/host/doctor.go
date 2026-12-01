@@ -151,7 +151,7 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 	// Queue and lanes.
 	st, qerr := root.Pueue().Status(ctx)
 	if qerr != nil {
-		r.add(Check{Name: "queue", Status: Fail, Detail: qerr.Error(), Fix: "`outboard setup` installs pueued as a LaunchAgent in the GUI session"})
+		r.add(Check{Name: "queue", Status: Fail, Detail: qerr.Error(), Fix: "`outboard setup` runs pueued under the outboard agent, in the GUI session"})
 	} else {
 		var lanes []string
 		ok := true
@@ -162,20 +162,25 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 				ok = false
 			}
 		}
-		agent := fileExists(launchAgentPath(pueuedLabel(root)))
+		supervised, legacy := pueuedSupervised(root), fileExists(launchAgentPath(pueuedLabel(root)))
 		switch {
 		case !ok:
 			r.add(Check{Name: "queue", Status: Warn, Detail: "lanes " + strings.Join(lanes, " "), Fix: "`outboard setup`"})
-		case !agent:
-			r.add(Check{Name: "queue", Status: Warn, Detail: "pueued is up but not as a LaunchAgent (will not survive a reboot)", Fix: "`outboard setup`"})
+		case !supervised && !legacy:
+			r.add(Check{Name: "queue", Status: Warn, Detail: "pueued is up but not under the outboard agent (will not survive a reboot)", Fix: "`outboard setup`"})
+		case legacy:
+			r.add(Check{Name: "queue", Status: OK, Detail: "pueued up (legacy " + pueuedLabel(root) + "); lanes " + strings.Join(lanes, " ")})
 		default:
-			r.add(Check{Name: "queue", Status: OK, Detail: "pueued LaunchAgent up; lanes " + strings.Join(lanes, " ")})
+			r.add(Check{Name: "queue", Status: OK, Detail: "pueued up under " + agentLabel(root) + "; lanes " + strings.Join(lanes, " ")})
 		}
 	}
 	for _, c := range simlockChecks(pinned) {
 		r.add(c)
 	}
-	for _, c := range displayChecks() {
+	for _, c := range agentChecks(root) {
+		r.add(c)
+	}
+	for _, c := range displayChecks(root) {
 		r.add(c)
 	}
 	if screenshot && qerr == nil {
@@ -280,7 +285,7 @@ func screenshotCheck(ctx context.Context, root mac.Root) Check {
 			detail += ": " + strings.TrimSpace(logs)
 		}
 		return Check{Name: "screenshot", Status: Fail, Detail: detail,
-			Fix: "grant Screen Recording to " + pueuedBin() + " (System Settings → Privacy & Security → Screen & System Audio Recording), then `launchctl kickstart -k gui/" + uid() + "/" + pueuedLabel(root) + "`"}
+			Fix: "see the permissions check: " + grantFix(root)}
 	}
 	f, err := os.Open(out)
 	if err != nil {
@@ -294,10 +299,10 @@ func screenshotCheck(ctx context.Context, root mac.Root) Check {
 	if blank, why := isBlank(img); blank {
 		if lidClosed() {
 			return Check{Name: "screenshot", Status: Fail, Detail: "capture is blank (" + why + ") and the lid is closed: no display is rendering",
-				Fix: "GUI checks (Safari, desktop apps) need a rendering display: `outboard setup` installs a virtual one (" + displayLabel + "); a dummy plug or an open lid also work"}
+				Fix: "GUI checks (Safari, desktop apps) need a rendering display: `outboard setup` runs a virtual one (outboard-display); a dummy plug or an open lid also work"}
 		}
 		return Check{Name: "screenshot", Status: Fail, Detail: "capture is blank (" + why + ")",
-			Fix: "Screen Recording not granted to pueued (captures come back wallpaper-only/black), or no display is rendering (lid closed without a dummy display)"}
+			Fix: "Screen Recording not granted (captures come back wallpaper-only/black; see the permissions check), or no display is rendering (lid closed without a dummy display)"}
 	}
 	b := img.Bounds()
 	if sessionLocked() {
