@@ -76,4 +76,10 @@ git -c user.email=t@t -c user.name=t commit -qam wip; git worktree add -q "$T/wt
 out=$(cd "$T/wt2" && "$B" --json sync)
 [ "$(jq -r .seeded_from <<<"$out")" != null ] || fail "fresh worktree not seeded: $out"
 pass "fresh worktree seeded from a sibling copy ($(jq .timing_ms.total <<<"$out") ms)"
+j1=$("$B" --json run --wait 10s -- sh -c 'echo first-job-output' | jq -r .job.id)
+"$B" prune >/dev/null                                  # saves logs, then cleans finished pueue tasks
+"$B" run --wait 10s -- sh -c 'echo second-job-output' >/dev/null   # pueue reuses task numbers
+out=$("$B" logs "$j1" 2>&1 || true)
+grep -q first-job-output <<<"$out" && ! grep -q second-job-output <<<"$out" || fail "logs of a cleaned job: $out"
+pass "logs survive pueue clean and never show another job's output"
 echo "all e2e checks passed"

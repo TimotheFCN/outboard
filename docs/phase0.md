@@ -264,7 +264,9 @@ From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_
 - **Artifacts:** `pull build/Products` took 0.39 s for 8.2 MB (an arm64 app and its dSYM). The pulled screenshots were real images: Zedis 1200×751, Safari 1280×848.
 - **Offline fail-fast:** an unreachable host exits 69 after 5.0 s (the SSH connect timeout), with `mac_unreachable` and "do not retry".
 - doctor stayed at 34 ok.
-- Seen in passing: a gui job from the same worktree as a running build waits for that build's worktree lock (by design). In A's build, about 8.5 s passed between job start and xcodebuild's first log line, against 6.1 s of xcodebuild itself; not investigated yet.
+- Seen in passing: a gui job from the same worktree as a running build waits for that build's worktree lock (by design).
+- **The 8.5 s before xcodebuild in A's build was xcslot's daily housekeeping**, not the fresh worktree. The first xcslot command after 24 h deletes slots of repositories that no longer exist, inline. Here that was one 10.9 GB slot, left over after `outboard prune` evicted its repo; the cleanup took 8.45 s, and B's build waited behind it in the heavy lane. Re-measured (4 runs, two fresh worktrees): xcodebuild's first line comes 0.42–0.44 s after the job starts, and a fresh worktree costs about 0.17 s more sync than a warm one. → `outboard prune` (every 6 h) now runs `xcslot slots prune`, which does the housekeeping and resets xcslot's daily marker, so no build pays for it.
+- **Bug found: `outboard logs` could show another job's output.** Logs were read by pueue task number, and pueue reuses numbers once prune has cleaned finished tasks. → logs and follow now check that the task's label still names the job, and prune saves each finished job's log to `jobs/<id>.log` before it cleans. An e2e check covers it; it fails on the old code.
 
 ## Reboot with the lid closed, under Outboard.app (2026-12-01)
 

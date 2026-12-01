@@ -329,3 +329,47 @@ func shellQuote(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// Logs live in pueue until prune cleans finished tasks, after which pueue
+// reuses task numbers: a job's task number then names another job's task.
+// So logs are only read from pueue when the task's label is still the job's,
+// and prune saves each finished job's log first (capped).
+const savedLogLines = 20000
+
+func (r Root) jobLogPath(id string) string { return r.Path("jobs", id+".log") }
+
+func (r Root) saveLogs(ctx context.Context, st *jobs.Status) {
+	for _, t := range st.Tasks {
+		ts, err := t.Decode()
+		if err != nil || !ts.State.Terminal() || t.Label == nil || !strings.HasPrefix(*t.Label, "ob:") {
+			continue
+		}
+		id := strings.TrimPrefix(*t.Label, "ob:")
+		if out, err := r.Pueue().Log(ctx, t.ID, savedLogLines); err == nil {
+			atomicWrite(r.jobLogPath(id), []byte(out), 0o600)
+		}
+	}
+}
+
+// JobLog returns the last lines of a job's output (all of it when lines <= 0).
+func (r Root) JobLog(ctx context.Context, j *JobRecord, lines int) (string, error) {
+	st, err := r.Pueue().Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := st.Find(j.Task, "ob:"+j.ID); ok {
+		return r.Pueue().Log(ctx, j.Task, lines)
+	}
+	b, err := os.ReadFile(r.jobLogPath(j.ID))
+	if err != nil {
+		return "", proto.Errorf(proto.ErrNotFound, "the output of job %s is no longer kept", j.ID)
+	}
+	out := string(b)
+	if lines > 0 {
+		ls := strings.SplitAfter(out, "\n")
+		if n := len(ls); n > lines+1 {
+			out = strings.Join(ls[n-lines-1:], "")
+		}
+	}
+	return out, nil
+}

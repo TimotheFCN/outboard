@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -179,6 +180,27 @@ func (r Root) Prune(ctx context.Context, o PruneOptions) (*PruneResult, error) {
 		})
 	}
 
+	// xcslot's daily housekeeping (slots of deleted repositories, which the
+	// eviction above creates, and extra slots idle for a day). Otherwise it
+	// runs inside the first xcslot build after 24 h and delays it: 8.5 s
+	// measured on 2026-12-01, deleting a 10.9 GB slot.
+	if !o.DryRun {
+		if x := findBin("xcslot"); x != "xcslot" {
+			c := exec.CommandContext(ctx, x, "slots", "prune", "--json")
+			c.Dir = os.TempDir()
+			out, err := c.Output()
+			var v struct {
+				Summary string `json:"summary"`
+			}
+			json.Unmarshal(out, &v)
+			if err != nil {
+				act("xcslot", "slots prune", "failed: "+err.Error(), nil)
+			} else if v.Summary != "" && !strings.HasPrefix(v.Summary, "Removed 0 orphaned repositories and 0 expired") {
+				act("xcslot", "slots prune", v.Summary, nil)
+			}
+		}
+	}
+
 	// Job records, leftover secrets and finished pueue tasks.
 	jobs, _ := filepath.Glob(r.Path("jobs", "j*.json"))
 	old := 0
@@ -188,6 +210,7 @@ func (r Root) Prune(ctx context.Context, o PruneOptions) (*PruneResult, error) {
 			if !o.DryRun {
 				id := strings.TrimSuffix(filepath.Base(jp), ".json")
 				os.Remove(jp)
+				os.Remove(r.jobLogPath(id))
 				os.Remove(r.Path("secrets", id))
 			}
 		}
@@ -203,7 +226,8 @@ func (r Root) Prune(ctx context.Context, o PruneOptions) (*PruneResult, error) {
 			}
 		}
 		if done > 0 {
-			act("queue", itoa(done)+" finished pueue tasks", "drop from pueue state (job records keep outcomes)", func() error {
+			act("queue", itoa(done)+" finished pueue tasks", "drop from pueue state (job records keep outcomes and logs)", func() error {
+				r.saveLogs(ctx, st)
 				return r.Pueue().Clean(ctx)
 			})
 		}

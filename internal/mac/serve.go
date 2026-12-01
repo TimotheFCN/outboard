@@ -299,7 +299,7 @@ func (s *server) logs(ctx context.Context, req proto.Request) (*LogResult, error
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.root.Pueue().Log(ctx, j.Task, req.Lines)
+	out, err := s.root.JobLog(ctx, j, req.Lines)
 	if err != nil {
 		return nil, err
 	}
@@ -310,6 +310,17 @@ func (s *server) follow(ctx context.Context, req proto.Request) int {
 	j, err := s.root.ReadJob(req.Job)
 	if err != nil {
 		return s.fail(err)
+	}
+	if st, err := s.root.Pueue().Status(ctx); err != nil {
+		return s.fail(err)
+	} else if _, ok := st.Find(j.Task, "ob:"+j.ID); !ok {
+		// Finished and cleaned (or its task number reused): print what's kept.
+		out, err := s.root.JobLog(ctx, j, 0)
+		if err != nil {
+			return s.fail(err)
+		}
+		os.Stdout.WriteString(out)
+		return 0
 	}
 	if err := s.root.Pueue().Follow(ctx, j.Task, os.Stdout, os.Stderr); err != nil {
 		return 1
