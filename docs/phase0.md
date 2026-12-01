@@ -263,6 +263,6 @@ The Linux side can be exercised as soon as a Linux host can SSH to the `agent` a
 
 ## Open items for the human
 
-- **Switch on Outboard, once.** At the Mac or over Screen Sharing: `outboard setup --permissions`, then turn on Outboard in the two panes it opens (Screen & System Audio Recording; Device Control and Data Access). The same run moves pueued under the agent. After that, pueue upgrades need nobody.
+- ~~**Switch on Outboard, once.**~~ Done 2026-12-01 with `outboard setup --permissions` at the Mac: pueued moved under the agent, and doctor shows 34 ok. Optional: remove the stale pueued entries in both panes (outboard no longer uses them).
 - Test beds on codebox-01: `~/outboard-testbeds/{countries,icecubes}` (native iOS) and `~/projects/sipdoorbell` (Dring, Expo; next spike). Mac has mise + CocoaPods for it.
 - **Sign out of the App Store** once Xcode finishes, then `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch && sudo xcode-select -s /Applications/Xcode.app`.
