@@ -1,0 +1,22 @@
+# Host packages for the Mac agent account. Versions outboard was validated
+# against live in versions.json; `outboard doctor` (Phase 2) compares them and
+# never upgrades. Upgrades go through an explicit, smoke-tested update step.
+#
+# Not here on purpose:
+#   - Xcode: side-by-side installs via xcodes from the admin account (Apple ID)
+#   - T3 Code device helpers: self-managed by T3
+#   - tailscaled: system daemon, installed by the admin account
+
+brew "pueue"   # holds TCC grants (Screen Recording/Accessibility) via pueued: upgrades may need re-granting
+brew "rsync"   # /usr/bin/rsync is openrsync; outboard always uses this one
+brew "git"     # workspace base snapshots for patches
+brew "xcodes"  # side-by-side Xcode installs, selected per job via DEVELOPER_DIR
+brew "jq"
+brew "bash"    # bash 5 is the agent account's login shell (setup: /etc/shells + chsh); agents write bash, not zsh
+tap  "ertembiyik/tap"
+brew "ertembiyik/tap/xcslot"  # warm Xcode build slots; setup sets maxConcurrent=1 to match the heavy lane
+brew "mise"                    # per-project Node (reads .node-version) for Expo/RN prepare steps
+brew "cocoapods"               # pod install for Expo/RN native projects
+brew "batt"                    # charge limit (root service: `sudo brew services start batt`, `batt limit 80`)
+# Pending Phase 0 / Phase 2 decisions:
+# brew "steipete/tap/peekaboo"    # GUI capture in the gui lane (TCC holder)

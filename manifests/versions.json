@@ -1,0 +1,22 @@
+{
+  "_comment": "Versions validated on the target Mac (codebox-macbook, macOS 27.2.1, M4 Pro 24 GB). `outboard doctor` reports drift and never upgrades; upgrades are explicit and smoke-tested.",
+  "brew": {
+    "pueue": "4.0.5",
+    "rsync": "3.5.2",
+    "git": "2.56.1",
+    "jq": "1.8.2",
+    "xcodes": "2.2.1",
+    "bash": "5.3.20",
+    "xcslot": "0.1.8",
+    "mise": "2026.11.15",
+    "cocoapods": "1.17.0",
+    "batt": "0.10.0"
+  },
+  "npm": {
+    "simlock": "0.9.0",
+    "agent-device": "0.21.41"
+  },
+  "_npm_comment": "Global under mise's Node. agent-device is T3's simulator driver; Simlock runs it, and its version must match the one T3 uses on the Linux hosts.",
+  "xcode": "27.2",
+  "tcc_holders": ["pueued"]
+}
