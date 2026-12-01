@@ -46,3 +46,25 @@ func automationModeStep() step {
 		},
 	}
 }
+
+// windowRestoreStep: after a reboot, loginwindow reopens the apps that were
+// open, Safari included. A Safari that WebDriver didn't start blocks every
+// new automation session (seen after the 2026-12-01 reboot test), and other
+// reopened apps would sit on the gui lane's screen.
+func windowRestoreStep() step {
+	return step{
+		name: "window-restore",
+		check: func() (bool, string) {
+			v := readDefault("com.apple.loginwindow", "TALLogoutSavesState")
+			return v == "0", "reopen windows at login: " + map[bool]string{true: "off", false: "on"}[v == "0"]
+		},
+		apply: func() (string, error) {
+			for _, k := range []string{"TALLogoutSavesState", "LoginwindowLaunchesRelaunchApps"} {
+				if out, err := run(10*time.Second, "/usr/bin/defaults", "write", "com.apple.loginwindow", k, "-bool", "false"); err != nil {
+					return "", fmt.Errorf("defaults write com.apple.loginwindow %s: %s", k, out)
+				}
+			}
+			return "apps open at shutdown (Safari) don't come back at login", nil
+		},
+	}
+}

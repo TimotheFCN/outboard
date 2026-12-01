@@ -37,7 +37,26 @@ errpage() { [[ $(jq -r '.[0]' <<<"$1") == safari-resource:* ]]; }
 
 # A new safaridriver within ~10 s of the previous one exiting waits out
 # Safari's cooldown (session creation takes ~10 s instead of ~0.4 s).
-SID=$(wd POST /session '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' | jq -r .sessionId)
+# Quit a Safari that WebDriver didn't start (macOS reopens Safari at login
+# after a reboot): it refuses automation ("Safari was not launched for
+# automation") and session creation only fails after a long timeout.
+for p in $(pgrep -x Safari); do
+  ps -o command= -p "$p" | grep -q -- '--automation' && continue
+  kill "$p"; for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; sleep 1
+done
+CAPS='{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}'
+# A Safari that WebDriver didn't start (macOS reopens it at login after a
+# reboot) blocks new sessions ("timed out while connecting to a Safari
+# instance") until it quits: quit it and retry once.
+if ! SID=$(wd POST /session "$CAPS" 2>/tmp/safari-session.$$ | jq -r .sessionId) || [ -z "$SID" ]; then
+  if grep -qE 'timed out while connecting to a Safari instance|never became ready' /tmp/safari-session.$$; then
+    pkill -x Safari || true; sleep 2
+    SID=$(wd POST /session "$CAPS" | jq -r .sessionId)
+  else
+    cat /tmp/safari-session.$$ >&2; rm -f /tmp/safari-session.$$; exit 1
+  fi
+fi
+rm -f /tmp/safari-session.$$
 S=/session/$SID
 wd POST "$S/window/rect" "{\"x\":0,\"y\":0,\"width\":${WIDTH:-1280},\"height\":${HEIGHT:-900}}" >/dev/null
 

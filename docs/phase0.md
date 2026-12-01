@@ -266,9 +266,31 @@ From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_
 - doctor stayed at 34 ok.
 - Seen in passing: a gui job from the same worktree as a running build waits for that build's worktree lock (by design). In A's build, about 8.5 s passed between job start and xcodebuild's first log line, against 6.1 s of xcodebuild itself; not investigated yet.
 
+## Reboot with the lid closed, under Outboard.app (2026-12-01)
+
+`sudo shutdown -r now` from codebox-01, lid closed, timed from codebox-01:
+
+| s after the command | Event |
+| --- | --- |
+| 17.6 | kernel boot |
+| 28.6 | loginwindow reopens Safari, which was open at shutdown |
+| 33 | `dev.outboard.agent` starts display, pueued and prune; the display helper cycles display sleep, since the built-in panel was on with the lid closed |
+| 39 | virtual display settled, built-in panel dark (the fix from the previous reboot works) |
+| 40.2 | ssh back |
+| 76.7 | first doctor answer: 33 ok; only `safari` failing |
+| 461.8 | green, only after that Safari was quit by hand |
+
+- **The reopened Safari blocked automation.** Every probe failed with "Safari was not launched for automation" until it quit. Fixed three ways, each verified with a normally launched Safari running:
+  - setup turns off reopen-at-login for the agent account (`TALLogoutSavesState`, `LoginwindowLaunchesRelaunchApps`);
+  - the doctor probe and `safari.sh` quit any Safari without `--automation` before creating a session, and wait for it to exit (otherwise: "host application never became ready");
+  - both retry once on the two session errors.
+  
+  With a normal Safari open, `safari.sh` took 3.3–3.6 s, and doctor stayed at 34 ok. Without the fix: a 30 s timeout, then a failure.
+- Expected boot-to-green with the fix: about 77 s, the first doctor answer; the next reboot confirms it. Target: under 3 min.
+
 ## Remaining spikes (need the human and/or Linux hosts)
 
-1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (untested until the next reboot).
+1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (verified at the 2026-12-01 reboot, below).
 2. ~~**Spike 2 completion (TCC)**~~: done. The grant didn't survive a pueue upgrade (spike 2 above), so grants now belong to Outboard.app ("One identity" above).
 3. **Warm builds (needs Xcode, an iOS repo such as Dossard Club, and a GPUI repo):**
    - time `outboard sync` on a fresh `git worktree` of the iOS repo; seeding works, but git rewrites all mtimes, so rsync re-reads everything;

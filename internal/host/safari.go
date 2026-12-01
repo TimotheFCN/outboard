@@ -26,8 +26,21 @@ P=4719
 ` + safaridriverBin + ` -p $P & D=$!
 trap 'kill $D 2>/dev/null' EXIT
 for _ in $(seq 50); do curl -sf http://127.0.0.1:$P/status >/dev/null && break; sleep 0.1; done
-S=$(curl -s -m 60 -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' http://127.0.0.1:$P/session)
-SID=$(printf '%s' "$S" | /opt/homebrew/bin/jq -r '.value.sessionId // empty')
+# Quit a Safari that WebDriver didn't start (macOS reopens Safari at login
+# after a reboot): it refuses automation ("Safari was not launched for
+# automation") and session creation only fails after a long timeout.
+for p in $(pgrep -x Safari); do
+  ps -o command= -p "$p" | grep -q -- '--automation' && continue
+  kill "$p"; for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; sleep 1
+done
+new() { S=$(curl -s -m 60 -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' http://127.0.0.1:$P/session)
+  SID=$(printf '%s' "$S" | /opt/homebrew/bin/jq -r '.value.sessionId // empty'); }
+new
+# A Safari that WebDriver didn't start (macOS reopens it at login after a
+# reboot) blocks new automation sessions until it quits.
+if [ -z "$SID" ] && printf '%s' "$S" | grep -qE 'timed out while connecting to a Safari instance|never became ready'; then
+  pkill -x Safari; sleep 2; new
+fi
 if [ -z "$SID" ]; then printf '%s\n' "$S" | /opt/homebrew/bin/jq -r '.value.message // .' ; exit 1; fi
 V=$(curl -s -d '{"script":"return navigator.userAgent","args":[]}' http://127.0.0.1:$P/session/$SID/execute/sync | /opt/homebrew/bin/jq -r .value)
 curl -s -X DELETE http://127.0.0.1:$P/session/$SID >/dev/null

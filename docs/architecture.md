@@ -126,6 +126,7 @@ Rule: **one identity, one background item, ask once.** Everything a human must a
 | Developer Tools Access (password) | debugger or test host attaches | `DevToolsSecurity -enable` at setup |
 | Automation Mode (password) | macOS UI tests start | `automationmodetool enable-automationmode-without-authentication` at setup |
 | Safari "Allow Remote Automation" | first WebDriver session | `safaridriver --enable` at setup |
+| Safari reopened at login (not a prompt, but it refuses automation) | every reboot with Safari open | reopen-at-login off (setup); the probe and `safari.sh` quit a Safari without `--automation` first |
 | Keychain "codesign wants to use key" | signing with a keychain key | key partition list set when the key is created |
 | Screen Recording "continue to allow?" | periodic re-confirmation (macOS 15+) | **open.** Only MDM can turn it off; its state file is unreadable even to root. Doctor's real capture would catch a capture it blocks. |
 | Local Network | first connection to a LAN address | **open.** It would be asked for Outboard (Info.plist has the usage string). No job reaches the LAN today; dev servers come through `forward` on localhost. |

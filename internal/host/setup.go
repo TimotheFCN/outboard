@@ -302,6 +302,7 @@ func steps(ctx context.Context, root mac.Root, o Options) []step {
 				return "decision: FileVault must be off on the agent volume for unattended reboot recovery (no personal data or Apple ID on this account); see docs/architecture.md"
 			},
 		},
+		windowRestoreStep(),
 		screenLockStep(),
 		safariStep(ctx, root), // last: needs the queue, the display and an unlocked session
 	}
