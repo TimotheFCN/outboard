@@ -51,20 +51,46 @@ func automationModeStep() step {
 // open, Safari included. A Safari that WebDriver didn't start blocks every
 // new automation session (seen after the 2026-12-01 reboot test), and other
 // reopened apps would sit on the gui lane's screen.
+//
+// On macOS 27 the classic switch (TALLogoutSavesState, the "Reopen windows"
+// checkbox) isn't enough: loginwindow snapshots running apps on a timer into
+// its persistent-apps container and relaunches them when "persistentAppsEnabled",
+// which ignored it (second reboot test). loginwindow reads these once per
+// login; TALBlockSavingAndLaunch is logged there as _blockTALSavingAndLaunch,
+// and ApplePersistence is the global Resume switch it also references.
+var windowRestorePrefs = []struct{ domain, key string }{
+	{"com.apple.loginwindow", "TALLogoutSavesState"},             // false
+	{"com.apple.loginwindow", "LoginwindowLaunchesRelaunchApps"}, // false
+	{"com.apple.loginwindow", "TALBlockSavingAndLaunch"},         // true
+	{"-g", "ApplePersistence"},                                   // false
+}
+
+func windowRestoreWant(key string) string {
+	if key == "TALBlockSavingAndLaunch" {
+		return "1"
+	}
+	return "0"
+}
+
 func windowRestoreStep() step {
 	return step{
 		name: "window-restore",
 		check: func() (bool, string) {
-			v := readDefault("com.apple.loginwindow", "TALLogoutSavesState")
-			return v == "0", "reopen windows at login: " + map[bool]string{true: "off", false: "on"}[v == "0"]
-		},
-		apply: func() (string, error) {
-			for _, k := range []string{"TALLogoutSavesState", "LoginwindowLaunchesRelaunchApps"} {
-				if out, err := run(10*time.Second, "/usr/bin/defaults", "write", "com.apple.loginwindow", k, "-bool", "false"); err != nil {
-					return "", fmt.Errorf("defaults write com.apple.loginwindow %s: %s", k, out)
+			for _, p := range windowRestorePrefs {
+				if v := readDefault(p.domain, p.key); v != windowRestoreWant(p.key) {
+					return false, "reopen apps at login: on (" + p.key + "=" + quoteOrNone(v) + ")"
 				}
 			}
-			return "apps open at shutdown (Safari) don't come back at login", nil
+			return true, "reopen apps at login: off"
+		},
+		apply: func() (string, error) {
+			for _, p := range windowRestorePrefs {
+				val := map[string]string{"1": "true", "0": "false"}[windowRestoreWant(p.key)]
+				if out, err := run(10*time.Second, "/usr/bin/defaults", "write", p.domain, p.key, "-bool", val); err != nil {
+					return "", fmt.Errorf("defaults write %s %s: %s", p.domain, p.key, out)
+				}
+			}
+			return "apps open at shutdown (Safari) don't come back at login; takes effect from the next login", nil
 		},
 	}
 }
