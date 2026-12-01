@@ -211,10 +211,11 @@ func (r Root) Prune(ctx context.Context, o PruneOptions) (*PruneResult, error) {
 
 	// Old Mac binaries: keep the running one and anything installed recently.
 	self, _ := os.Executable()
+	linked, _ := os.Readlink(filepath.Join(os.Getenv("HOME"), ".local", "bin", "outboard")) // the Mac's own CLI (setup)
 	bins, _ := filepath.Glob(r.Path("bin", "*", "outboard"))
 	for _, b := range bins {
 		st, err := os.Stat(b)
-		if err != nil || b == self || st.ModTime().After(cutoff) {
+		if err != nil || b == self || b == linked || st.ModTime().After(cutoff) {
 			continue
 		}
 		dir := filepath.Dir(b)

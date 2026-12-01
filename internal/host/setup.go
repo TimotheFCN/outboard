@@ -252,6 +252,7 @@ func steps(ctx context.Context, root mac.Root, o Options) []step {
 		automationModeStep(),
 		// Outboard.app before the agent that runs from it; permissions
 		// before the agent step, which moves pueued once they're granted.
+		cliLinkStep(root),
 		appStep(ctx, root),
 		displayStep(root),
 		permissionsStep(root, o),
@@ -485,4 +486,35 @@ func installSelf(root mac.Root) (string, error) {
 		return "", err
 	}
 	return dst, os.Rename(tmp, dst)
+}
+
+// cliLink puts `outboard` on the agent account's PATH (~/.local/bin, from the
+// managed ~/.bashrc), pointing at the installed version, so a human at the Mac
+// can run `outboard setup --permissions` or `outboard doctor` as on Linux.
+func cliLink() string { return filepath.Join(home(), ".local", "bin", "outboard") }
+
+func cliLinkStep(root mac.Root) step {
+	return step{
+		name: "cli",
+		check: func() (bool, string) {
+			if !managesDisplay(root) {
+				return true, "dev root: the default root owns " + cliLink()
+			}
+			t, err := os.Readlink(cliLink())
+			return err == nil && t == installedBin(root) && fileExists(t), cliLink() + " -> " + t
+		},
+		apply: func() (string, error) {
+			bin, err := installSelf(root)
+			if err != nil {
+				return "", err
+			}
+			os.MkdirAll(filepath.Dir(cliLink()), 0o755)
+			tmp := cliLink() + ".tmp"
+			os.Remove(tmp)
+			if err := os.Symlink(bin, tmp); err != nil {
+				return "", err
+			}
+			return "on the Mac, `outboard <cmd>` runs against this host", os.Rename(tmp, cliLink())
+		},
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -56,6 +57,11 @@ func LoadConfig() (*Config, error) {
 		c.Host = h
 	}
 	if os.Getenv("OUTBOARD_LOCAL") == "1" {
+		c.Local = true
+	}
+	// On the Mac itself (a human at the agent account running `outboard
+	// setup --permissions`), the host is this machine.
+	if c.Host == "" && !c.Local && runtime.GOOS == "darwin" {
 		c.Local = true
 	}
 	if c.Host == "" && !c.Local {
