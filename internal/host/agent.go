@@ -327,7 +327,19 @@ func appGrants(root mac.Root) (appStatus, error) {
 	if !fileExists(netRequestedPath(root)) {
 		return queryApp(root, "status")
 	}
-	return queryApp(root, "netstatus")
+	var st appStatus
+	return st, runApp(root, &st, "netstatus", defaultGateway())
+}
+
+// defaultGateway is the IPv4 router Outboard probes for Local Network access.
+func defaultGateway() string {
+	out, _ := run(5*time.Second, "/sbin/route", "-n", "get", "default")
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "gateway:" {
+			return f[1]
+		}
+	}
+	return ""
 }
 
 func (s appStatus) detail() string {
@@ -372,7 +384,8 @@ func requestOnce(root mac.Root, force bool) {
 		os.WriteFile(requestedPath(root), stamp, 0o644)
 	}
 	if !fileExists(netRequestedPath(root)) || force {
-		queryApp(root, "request-net")
+		var st appStatus
+		runApp(root, &st, "request-net", defaultGateway())
 		os.MkdirAll(filepath.Dir(netRequestedPath(root)), 0o755)
 		os.WriteFile(netRequestedPath(root), stamp, 0o644)
 	}

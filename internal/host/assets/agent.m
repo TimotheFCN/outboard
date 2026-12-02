@@ -26,9 +26,10 @@
 //   outboard-agent status     print {"screen_recording","accessibility",...}
 //   outboard-agent request    ask macOS for both (adds Outboard to both lists
 //                             in System Settings, with its prompts), then status
-//   outboard-agent netstatus  add "local_network": allowed|denied (a Bonjour
-//                             browse; the first one ever shows the prompt)
-//   outboard-agent request-net  the same, meant as the one-time request
+//   outboard-agent netstatus GATEWAY  add "local_network": allowed|denied
+//                             (a TCP connect to the LAN's router)
+//   outboard-agent request-net GATEWAY  a Bonjour browse first: the first one
+//                             ever shows the prompt and lists Outboard
 //   outboard-agent prompts [DIR]  list permission and password dialogs on
 //                             screen, with their text (Accessibility) and,
 //                             with DIR, a capture of each (Screen Recording)
@@ -40,6 +41,7 @@
 #import <Network/Network.h>
 #import <dns_sd.h>
 #import <libproc.h>
+#import <arpa/inet.h>
 #import <spawn.h>
 #import <signal.h>
 #import <sys/wait.h>
@@ -64,30 +66,46 @@ static void printJSON(id obj) {
   fflush(stdout);
 }
 
-// Local Network has no API to read its state (TN3179). A Bonjour browse is
-// the documented trigger: the first one ever shows the prompt and lists the
-// app in System Settings; while access is off (denied, or not answered yet)
-// the browser waits with kDNSServiceErr_PolicyDenied. No denial within the
-// timeout means allowed.
-static NSString *localNetwork(double timeout) {
+// Local Network has no API to read its state (TN3179).
+//
+// request: a Bonjour browse is the documented trigger. The first one ever
+// shows macOS's prompt and lists the app under Privacy & Security → Local
+// Network. (The browse itself can't tell "allowed" from "not answered yet".)
+static void requestLocalNetwork(double timeout) {
   nw_browse_descriptor_t desc = nw_browse_descriptor_create_bonjour_service("_outboard-probe._tcp", "local.");
   nw_browser_t b = nw_browser_create(desc, nw_parameters_create());
-  __block NSString *state = @"allowed";
-  dispatch_semaphore_t done = dispatch_semaphore_create(0);
   nw_browser_set_queue(b, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
-  nw_browser_set_state_changed_handler(b, ^(nw_browser_state_t st, nw_error_t err) {
-    if (err && nw_error_get_error_domain(err) == nw_error_domain_dns && nw_error_get_error_code(err) == kDNSServiceErr_PolicyDenied) {
-      state = @"denied";
-      dispatch_semaphore_signal(done);
-    } else if (st == nw_browser_state_failed) {
-      state = [NSString stringWithFormat:@"unknown (browse failed: %d)", err ? nw_error_get_error_code(err) : 0];
-      dispatch_semaphore_signal(done);
-    }
-  });
+  nw_browser_set_state_changed_handler(b, ^(nw_browser_state_t st, nw_error_t err){});
   nw_browser_start(b);
-  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)));
+  [NSThread sleepForTimeInterval:timeout];
   nw_browser_cancel(b);
-  return state;
+}
+
+// status: a TCP connect to the LAN's router. Without access (denied, or the
+// prompt not answered yet) it fails at once with EHOSTUNREACH; with access it
+// connects, is refused, or times out. Measured on macOS 27.2.
+static NSString *localNetwork(NSString *gateway) {
+  if (!gateway.length) return @"unknown (no default gateway)";
+  struct sockaddr_in sa = {.sin_len = sizeof sa, .sin_family = AF_INET, .sin_port = htons(53)};
+  if (inet_pton(AF_INET, gateway.UTF8String, &sa.sin_addr) != 1) return @"unknown (not an IPv4 gateway)";
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return @"unknown (socket)";
+  fcntl(fd, F_SETFL, O_NONBLOCK);
+  int rc = connect(fd, (struct sockaddr *)&sa, sizeof sa), e = rc == 0 ? 0 : errno;
+  if (e == EINPROGRESS) {
+    fd_set w;
+    FD_ZERO(&w);
+    FD_SET(fd, &w);
+    struct timeval tv = {.tv_sec = 1, .tv_usec = 500000};
+    if (select(fd + 1, NULL, &w, NULL, &tv) == 1) {
+      socklen_t l = sizeof e;
+      getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l);
+    } else {
+      e = ETIMEDOUT;  // something answered slowly or not at all: the LAN was reached
+    }
+  }
+  close(fd);
+  return (e == EHOSTUNREACH || e == EPERM) ? @"denied" : @"allowed";
 }
 
 static NSMutableDictionary *status(void) {
@@ -150,7 +168,7 @@ static void collect(AXUIElementRef el, NSMutableArray *texts, NSMutableArray *bu
   }
 }
 
-// The AX window of pid whose frame matches the CG bounds (else the only one).
+// The AX window of pid that matches the CG window (else the only one).
 static AXUIElementRef axWindow(pid_t pid, NSDictionary *bounds) {
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 2.0);
@@ -170,8 +188,9 @@ static AXUIElementRef axWindow(pid_t pid, NSDictionary *bounds) {
         AXValueGetValue(sv, kAXValueCGSizeType, &sz);
         CFRelease(sv);
       }
-      if (fabs(p.x - [bounds[@"X"] doubleValue]) < 2 && fabs(p.y - [bounds[@"Y"] doubleValue]) < 2 &&
-          fabs(sz.width - [bounds[@"Width"] doubleValue]) < 2) {
+      // CG bounds include the shadow; the AX frame doesn't. Compare centres.
+      double cx = [bounds[@"X"] doubleValue] + [bounds[@"Width"] doubleValue] / 2, cy = [bounds[@"Y"] doubleValue] + [bounds[@"Height"] doubleValue] / 2;
+      if (fabs(p.x + sz.width / 2 - cx) < 3 && fabs(p.y + sz.height / 2 - cy) < 3 && sz.width <= [bounds[@"Width"] doubleValue] + 2) {
         found = (__bridge AXUIElementRef)w;
         break;
       }
@@ -449,8 +468,9 @@ int main(int argc, const char *argv[]) {
       return printStatus();
     }
     if (argc > 1 && (strcmp(argv[1], "netstatus") == 0 || strcmp(argv[1], "request-net") == 0)) {
+      if (strcmp(argv[1], "request-net") == 0) requestLocalNetwork(3.0);
       NSMutableDictionary *st = status();
-      st[@"local_network"] = localNetwork(strcmp(argv[1], "request-net") == 0 ? 5.0 : 2.5);
+      st[@"local_network"] = localNetwork(argc > 2 ? @(argv[2]) : nil);
       printJSON(st);
       return 0;
     }
