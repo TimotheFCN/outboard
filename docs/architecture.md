@@ -126,6 +126,7 @@ Rule: **one identity, one background item, ask once.** Everything a human must a
 | Screen Recording | first capture by an app without the grant | asked at setup for Outboard; kept across upgrades and rebuilds |
 | Accessibility | first UI control | asked at setup, together with Screen Recording |
 | Background Items Added | a new LaunchAgent label | one label, installed once, plist never rewritten |
+| "App Background Activity: Outboard can run in the background" | each rebuild of Outboard.app (only when `agent.m` or its Info.plist change) | **open.** backgroundtaskmanagementd ignores `AssociatedBundleIdentifiers` for an executable without a Team ID, so a new binary is a new item and one notification. A banner, not a dialog, and nothing waits on it. Signing Outboard.app with an Apple Development certificate (which has a Team ID) should end it; not tried. |
 | Developer Tools Access (password) | debugger or test host attaches | `DevToolsSecurity -enable` at setup |
 | Automation Mode (password) | macOS UI tests start | `automationmodetool enable-automationmode-without-authentication` at setup |
 | Safari "Allow Remote Automation" | first WebDriver session | `safaridriver --enable` at setup |
