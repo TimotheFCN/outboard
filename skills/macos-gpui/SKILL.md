@@ -1,6 +1,6 @@
 ---
 name: macos-gpui
-description: Build, launch and visually check a native macOS desktop app (GPUI/Rust, or any Cargo or Xcode app) on the shared Mac from a Linux worktree with outboard. Covers warm Cargo builds in the heavy lane, launching the app in the gui lane, and a window screenshot that is checked for blank or black captures. Use when a task changes a macOS desktop app's UI or needs to see it run.
+description: Build, launch, visually check and drive a native macOS desktop app (GPUI/Rust, or any Cargo or Xcode app) on the shared Mac, from a Linux worktree or from a T3 session on the Mac itself. Covers warm Cargo builds in the heavy lane, launching the app in the gui lane with Outboard's permissions, window screenshots checked for blank captures, UI driving with agent-device, permission dialogs (`outboard prompts`) and signing a build for a human (`outboard mac sign`). Use when a task changes a macOS desktop app or needs to see or test it run.
 ---
 
 # Native macOS apps (GPUI) on the shared Mac
@@ -50,7 +50,7 @@ outboard pull shots/app.png ./shots/
 ```
 
 It prints `{pid, window, title, bounds, screenshot, launch_s}`.
-- `APP` is an executable or a `.app` bundle. Bundles go through LaunchServices (`open -n`), because sandboxed apps refuse to run their executable directly.
+- `APP` is an executable or a `.app` bundle. Both are started by their executable, so the app runs with **Outboard's permissions**: Screen Recording, Accessibility (event taps, CGEvents) and Local Network (devices on the LAN). That means no permission dialog and no re-grant after a rebuild. Sandboxed bundles can't run that way and go through LaunchServices (`open -n`), as does `LAUNCH=open`. The app then has its own identity and its own permissions, which is how to test its permission onboarding (a human answers those dialogs).
 - Env: `ARGS` (word-split), `OUT` (default `shots/app.png`, relative to your copy), `TIMEOUT` (window wait, default 30 s), `SETTLE` (default 1 s after the window appears), `KEEP=1` (leave the app running).
 - The app's stdout and stderr land in `shots/app.log`: pull it when the window doesn't show.
 - It exits 1 if the app exits early, shows no window before `TIMEOUT`, or every capture is blank.
@@ -61,6 +61,42 @@ Measured with Zedis from codebox-01: window after 3.7 s (debug build), 6.6 s for
 
 To drive the UI (open a view, load fixtures), prefer the app's own flags or env (`ARGS=`, `--env`) over synthetic clicks. Clicks and keystrokes need Accessibility, which setup asks for on behalf of Outboard.app; `outboard doctor` shows whether it is on. Post CGEvents rather than scripting System Events: Apple Events to an app need their own approval, which can't be given in advance.
 
+## 3. Drive the UI (gui lane, agent-device)
+
+agent-device drives macOS apps, menu bar extras included. Run each call as a gui-lane job, so it acts as Outboard (already allowed) and never as your own session:
+
+```sh
+gui() { outboard run --lane gui --host --wait 2m -- "$@"; }
+gui agent-device open <bundle id> --platform macos --surface menubar   # or --surface app
+gui agent-device snapshot -i                                            # @refs
+gui agent-device press @e3 --settle
+gui agent-device close
+```
+
+The session persists between jobs. Use the bundle id: the display name may not resolve. `DEVICE_IN_USE` naming another workspace's session is a leftover; close it only if that agent is gone. Leave the app running (`KEEP=1` with `app-shot.sh`) when you drive it after the capture.
+
+## 4. Permission and password dialogs
+
+A dialog on screen ("“X” would like to access…", a password, "downloaded from the Internet") can't be clicked by you, by agent-device, or by a human over Screen Sharing: macOS ignores synthetic input there. Don't try. Instead:
+
+```sh
+outboard prompts            # each dialog: its text, and the System Settings switch that settles it
+outboard prompts --dismiss  # close them, unanswered
+```
+
+Tell the human which switch to flip. They can do it remotely: System Settings accepts remote clicks. A dialog naming "t3" means a T3 session on the Mac touched something directly; move that work into the gui lane. A dialog naming your app means it was opened through LaunchServices (or is sandboxed) and asked for its own permission.
+
+## 5. A build for a human to try (on the Mac)
+
+Xcode without an Apple ID signs ad-hoc, and macOS then forgets the app's permissions at every rebuild. Before handing a build over:
+
+```sh
+outboard mac sign build/Release/App.app      # in a T3 session on the Mac
+"$HOME/.local/bin/outboard" mac sign build/Products/Release/App.app   # inside a job
+```
+
+It re-signs with a stable local identity and keeps entitlements and hardened runtime. With embedded frameworks under hardened runtime it adds `disable-library-validation`: dev builds only. Builds signed with a real Apple Development certificate don't need it.
+
 ## Pitfalls
 
 - **Black or blank captures.** The usual causes:
@@ -69,6 +105,7 @@ To drive the UI (open a view, load fixtures), prefer the app's own flags or env 
   - no rendering display: the lid is closed without the virtual display.
   
   `outboard doctor` checks both host causes with a real capture; tell the human what it reports.
+- **A dialog over your capture:** `outboard prompts`.
 - **One GUI job at a time.** Only the `gui` lane may show windows; it is shared with Safari checks and simulator installs. Don't launch apps from `heavy` or `light`, and quit what you launch (`app-shot.sh` does unless `KEEP=1`).
 - Apps keep state in the agent account's home (`~/Library/Application Support/<app>`), shared by every agent and every run. Reset it explicitly if your check needs a first-run state.
 - The window may come up inactive (greyed traffic lights): apps launched from a background job aren't brought to the front. `screencapture -l` captures it anyway.

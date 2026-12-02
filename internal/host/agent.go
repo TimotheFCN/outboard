@@ -367,9 +367,26 @@ const (
 	settingsLAN     = settingsPrivacy + "Privacy_LocalNetwork"
 )
 
-func grantFix(root mac.Root) string {
-	return "human step, at the Mac or over Screen Sharing: System Settings → Privacy & Security → turn on " + appName(root) +
-		" under Screen & System Audio Recording, under Accessibility (\"Device Control and Data Access\" on macOS 27) and under Local Network; all three lists already show it. " +
+func grantFix(root mac.Root) string { return grantFixFor(root, appStatus{}) }
+
+// grantFixFor names only the switches still off in st.
+func grantFixFor(root mac.Root, st appStatus) string {
+	var panes []string
+	if !st.ScreenRecording {
+		panes = append(panes, "Screen & System Audio Recording")
+	}
+	if !st.Accessibility {
+		panes = append(panes, "Accessibility (\"Device Control and Data Access\" on macOS 27)")
+	}
+	if !st.localNetworkOn() {
+		panes = append(panes, "Local Network")
+	}
+	where := strings.Join(panes, ", ")
+	if len(panes) > 1 {
+		where = strings.Join(panes[:len(panes)-1], ", ") + " and " + panes[len(panes)-1]
+	}
+	return "human step, at the Mac or over Screen Sharing (System Settings accepts remote clicks; the dialogs don't): System Settings → Privacy & Security → switch on " +
+		appName(root) + " under " + where + "; it is already listed. " +
 		"`outboard setup --permissions` opens each pane and waits for you. Apps that jobs launch inherit these grants, and they survive upgrades."
 }
 
@@ -415,7 +432,8 @@ func permissionsStep(root mac.Root, o Options) step {
 			}
 			requestOnce(root, o.Permissions)
 			if !o.Permissions {
-				return grantFix(root)
+				st, _ := appGrants(root)
+				return grantFixFor(root, st)
 			}
 			var opened string
 			for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
@@ -723,11 +741,11 @@ func agentChecks(root mac.Root) []Check {
 		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + "; captures still use the legacy grant on pueued's keg path, which the next pueue upgrade drops",
 			Fix: grantFix(root)})
 	case !st.ScreenRecording:
-		out = append(out, Check{Name: "permissions", Status: Fail, Detail: st.detail() + ": GUI captures come back blank", Fix: grantFix(root)})
+		out = append(out, Check{Name: "permissions", Status: Fail, Detail: st.detail() + ": GUI captures come back blank", Fix: grantFixFor(root, st)})
 	case !st.Accessibility:
-		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": jobs can't drive UIs", Fix: grantFix(root)})
+		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": jobs can't drive UIs", Fix: grantFixFor(root, st)})
 	case !st.localNetworkOn():
-		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": apps under test can't reach devices on the LAN", Fix: grantFix(root)})
+		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": apps under test can't reach devices on the LAN", Fix: grantFixFor(root, st)})
 	default:
 		out = append(out, Check{Name: "permissions", Status: OK, Detail: st.detail()})
 	}

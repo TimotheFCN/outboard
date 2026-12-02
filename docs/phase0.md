@@ -298,6 +298,18 @@ From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_
   Chrome and Terminal had been reopened at login too, at the same second as Safari.
 - Expected boot-to-green with the fix: about 77 s, the first doctor answer; the next reboot confirms it. Target: under 3 min.
 
+## Local sessions: dialogs, Local Network, signing (2026-12-02, on the Mac)
+
+Follow-up to the KEFbar menu bar app, built by agents in a T3 session on this Mac. Design in [architecture](architecture.md#working-on-the-mac-itself).
+
+- **Dialogs left from that project:** two from `UserNotificationCenter` at layer 8 (kCGModalPanelWindowLevel), for t3 (Apple Music) and later for Outboard (Local Network). Outboard.app read their text and buttons through Accessibility. CoreGraphics bounds include the shadow: 410×358 for a 260×208 dialog, offset by 75 px, so matching by frame failed and matching by centre works.
+- **Local Network status:** a Bonjour browse (`nw_browser`) reported no error while Outboard's prompt was unanswered, so it can't tell that from "allowed". A TCP connect to the router can: from a gui-lane job (Outboard, prompt unanswered) it failed in 1 ms with `EHOSTUNREACH` (errno 65), and DNS through the router timed out. From the T3 session (t3, allowed), DNS through the router answered. The probe connects to the router on port 53 and takes about 25 ms.
+- **Responsible process for jobs:** confirmed with that same test. A gui-lane job got Outboard's Local Network state, not t3's, although the job was queued from a t3 session.
+- **Apps under test inherit Outboard's grants:** a test app that was never granted anything (ad-hoc signed, showing `AXIsProcessTrusted()` in its title) reported "trusted" when `app-shot.sh` started its executable from the gui lane, and "untrusted" with `LAUNCH=open` (LaunchServices). Launch 0.5–0.6 s. Calculator, which is sandboxed, went through LaunchServices automatically.
+- **agent-device from the gui lane:** `open app.kefbar.KEFbar --platform macos --surface menubar` and `snapshot -i` returned the app's menu bar item, with no new dialog. A stale agent-device session from the earlier, cancelled test agent held the Mac "device" (`DEVICE_IN_USE`) until closed with `agent-device close --session …`.
+- **Signing:** `outboard mac sign` on a copy of KEFbar took 0.6 s. The requirement became `identifier "app.kefbar.KEFbar" and certificate leaf = H"496b…"`, and `get-task-allow` was kept. A test app with an embedded framework under hardened runtime failed to launch when signed ad-hoc and when signed with the local certificate ("mapping process and mapped file (non-platform) have different Team IDs"). It launched after `mac sign` added `disable-library-validation`.
+- **Grants across an Outboard.app rebuild:** setup rebuilt the app twice (new `agent.m`, new Info.plist key). Screen Recording and Accessibility stayed on both times.
+
 ## Remaining spikes (need the human and/or Linux hosts)
 
 1. ~~**Simulator owner**~~: decided, Simlock via T3 (part B above). Reboot checked on 2026-11-30: auto-login, pueued, Simlock, the virtual display and `tailscale serve` all came back unattended, and a Simlock lease from codebox-01 took about 32 s. Booting with the lid closed left the built-in panel on until a display sleep/wake cycle; the helper now does that itself (verified at the 2026-12-01 reboot, below).
@@ -312,6 +324,8 @@ From codebox-01 with two client identities (the second through `OUTBOARD_CLIENT_
 The Linux side can be exercised as soon as a Linux host can SSH to the `agent` account. Copy `dist/linux-*/` there, set `{"host": "agent@codebox-macbook"}` in `~/.config/outboard/config.json`, and run `outboard status`.
 
 ## Open items for the human
+
+- **Switch on Local Network for Outboard** (System Settings → Privacy & Security → Local Network; it is listed), then `outboard prompts --dismiss` for the two leftover dialogs. Remote clicks work in System Settings.
 
 - ~~**Switch on Outboard, once.**~~ Done 2026-12-01 with `outboard setup --permissions` at the Mac: pueued moved under the agent, and doctor shows 34 ok. Optional: remove the stale pueued entries in both panes (outboard no longer uses them).
 - Test beds on codebox-01: `~/outboard-testbeds/{countries,icecubes}` (native iOS) and `~/projects/sipdoorbell` (Dring, Expo; next spike). Mac has mise + CocoaPods for it.

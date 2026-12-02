@@ -92,7 +92,7 @@ Keep the folders whole: `webkit-safari` and `macos-gpui` ship a script next to t
 | --- | --- |
 | [`mac-build`](../skills/mac-build/SKILL.md) | lanes, `run`/`wait`/`logs`, exit codes, Xcode builds with xcslot, `pull` and patches. Read first |
 | [`ios-expo`](../skills/ios-expo/SKILL.md) | native and Expo dev-client builds, Metro over `outboard forward`, installing into a Simlock simulator |
-| [`macos-gpui`](../skills/macos-gpui/SKILL.md) | building, launching and capturing a native macOS app (GPUI/Rust) in the gui lane |
+| [`macos-gpui`](../skills/macos-gpui/SKILL.md) | building, launching, capturing and driving a native macOS app (GPUI/Rust, Xcode) in the gui lane; permission dialogs; signing |
 | [`webkit-safari`](../skills/webkit-safari/SKILL.md) | Playwright WebKit on Linux and on the Mac, and real Safari in the gui lane |
 
 ## 5. Smoke test (Linux)
@@ -102,6 +102,20 @@ outboard --json status | jq .status.lanes                              # heavy 1
 outboard --json run --host --lane light --wait 1m -- sw_vers -productVersion   # succeeded, about 0.3 s
 outboard doctor          # read-only; "32 ok" on a healthy Mac, and a red line names its fix
 ```
+
+## Agents working on the Mac itself
+
+T3 Code also runs on the Mac. Agents there build directly in their worktree, and `outboard` defaults to local mode (no SSH). macOS charges everything such a session starts to "t3", so:
+
+- **Screen, UI, LAN and launching the app under test: the gui lane.** It runs as Outboard, which already holds Screen Recording, Accessibility and Local Network, and apps it starts by executable inherit them: no dialog, no re-grant after a rebuild.
+  ```sh
+  outboard run --lane gui --host --wait 3m --env APP=$PWD/build/Release/App.app --env OUT=$PWD/shots/app.png --sh -- "$(cat <macos-gpui skill>/app-shot.sh)"
+  outboard run --lane gui --host --wait 1m -- agent-device snapshot -i     # after `agent-device open <bundle id> --platform macos`
+  ```
+- **Dialogs:** `outboard prompts` lists any on screen and names the System Settings switch for each. Neither agents nor remote screen sharing can click them; the switches can be clicked remotely. `--dismiss` closes them.
+- **A build for the human to try:** `outboard mac sign build/Release/App.app`, so the permissions they grant survive rebuilds.
+
+Setup covers the human side: t3's Full Disk Access (`t3-access`, run setup from a T3 terminal on the Mac to check it) and Screen Sharing (`screen-sharing`). Connect in Standard mode, not High Performance.
 
 ## Removing an environment
 

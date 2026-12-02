@@ -26,7 +26,7 @@ Phases 0–2 are done, and the four skills are written and dogfooded from a Linu
 | Launch and capture a GPUI app | 6.4 s |
 | Cold reboot, lid closed, to a green `doctor` | 59–69 s |
 
-Simulators belong to Simlock, reached through T3's Simlock device host. Everything runs under one signed agent app, `Outboard.app`, which holds macOS's permissions. A human switches them on once, at setup (`outboard setup --permissions`), and upgrades and releases keep them ([macOS permissions](docs/architecture.md#macos-permissions-and-prompts)). See [docs/phase0.md](docs/phase0.md).
+Simulators belong to Simlock, reached through T3's Simlock device host. Everything runs under one signed agent app, `Outboard.app`, which holds macOS's permissions: Screen Recording, Accessibility and Local Network. A human switches them on once, at setup (`outboard setup --permissions`), and upgrades and releases keep them ([macOS permissions](docs/architecture.md#macos-permissions-and-prompts)). Apps launched in the gui lane inherit them, which is also how agents in a T3 session on the Mac itself test native apps without permission dialogs ([working on the Mac itself](docs/architecture.md#working-on-the-mac-itself)). See [docs/phase0.md](docs/phase0.md).
 
 ## Usage (from a Linux worktree)
 
@@ -39,6 +39,8 @@ outboard pull --patch                                             # 3-way merge 
 outboard status
 outboard forward 8081                                             # Mac localhost:8081 -> Metro here, auto-reconnect
 outboard doctor                                                   # read-only health check
+outboard prompts [--dismiss]                                      # dialogs on the Mac's screen, and the switch that settles each
+outboard mac sign build/Release/App.app                           # on the Mac: stable signature, so an app's permissions survive rebuilds
 outboard setup                                                    # idempotent host setup (on a new Mac)
 outboard prune --dry-run                                          # what would be evicted
 outboard upgrade mise --manifest manifests/versions.json          # one pinned tool: upgrade, smoke-test, pin (or roll back)

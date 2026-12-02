@@ -1,6 +1,6 @@
 ---
 name: mac-build
-description: Run Apple-toolchain work (xcodebuild, swift, xcrun, codesign-free macOS builds) on the shared Mac from a Linux worktree with outboard. Use when a task needs macOS or Xcode and you are on Linux.
+description: Run Apple-toolchain work (xcodebuild, swift, xcrun, codesign-free macOS builds) on the shared Mac with outboard, from a Linux worktree or from a T3 session on the Mac itself (local mode). Use when a task needs macOS or Xcode and you are on Linux, or when a session on the Mac needs the screen, UI driving or the LAN.
 ---
 
 # Building on the shared Mac with outboard
@@ -67,6 +67,7 @@ outboard cancel <job>
 | `workspace_busy` / 75 | another job of this worktree holds the lock | `outboard wait <details.holder.job_id>`, then retry |
 | `xcode_not_installed` | pinned Xcode missing | tell the human (Xcode installs need their Apple ID) |
 | `queue_unavailable` | pueued down | tell the human to run `outboard doctor` |
+| a GUI job hangs or captures a dialog | a permission or password dialog is on screen | `outboard prompts` names the System Settings switch for the human; never try to click it |
 
 ## Getting results back
 
