@@ -306,6 +306,7 @@ func steps(ctx context.Context, root mac.Root, o Options) []step {
 		quietUIStep(),
 		screenLockStep(),
 		devSigningStep(root),
+		agentSkillsStep(root),
 		t3AccessStep(),
 		screenSharingStep(root),
 		safariStep(ctx, root), // last: needs the queue, the display and an unlocked session

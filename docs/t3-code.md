@@ -93,6 +93,7 @@ Keep the folders whole: `webkit-safari` and `macos-app` ship a script next to th
 | --- | --- |
 | [`mac-build`](../skills/mac-build/SKILL.md) | lanes, `run`/`wait`/`logs`, exit codes, Xcode builds with xcslot, `pull` and patches. Read first |
 | [`ios-expo`](../skills/ios-expo/SKILL.md) | native and Expo dev-client builds, Metro over `outboard forward`, installing into a Simlock simulator |
+| [`ios-app`](../skills/ios-app/SKILL.md) | native iOS apps: simulator builds, a Simlock lease, install, pre-granted permissions, screenshots and taps |
 | [`macos-app`](../skills/macos-app/SKILL.md) | building, launching, capturing and driving a native macOS app (SwiftUI/AppKit, GPUI/Rust), menu bar apps included, in the gui lane; permission dialogs; signing |
 | [`webkit-safari`](../skills/webkit-safari/SKILL.md) | Playwright WebKit on Linux and on the Mac, and real Safari in the gui lane |
 
@@ -106,7 +107,7 @@ outboard doctor          # read-only; "32 ok" on a healthy Mac, and a red line n
 
 ## Agents working on the Mac itself
 
-T3 Code also runs on the Mac. Agents there build directly in their worktree, and `outboard` defaults to local mode (no SSH). macOS charges everything such a session starts to "t3", so:
+T3 Code also runs on the Mac. Agents there build directly in their worktree, and `outboard` defaults to local mode (no SSH). Nothing to tell them: `outboard setup` installs the same skills there (`agent-skills`: `~/.outboard/skills`, linked into `~/.claude/skills`, and `~/.codex/skills` when Codex is set up), and their descriptions cover local sessions. For iOS, switch on **Agent device access** (Settings → Integrations → Devices) in the Mac's T3 too; the Simlock host is already configured there. macOS charges everything such a session starts to "t3", so:
 
 - **Screen, UI, LAN and launching the app under test: the gui lane.** It runs as Outboard, which already holds Screen Recording, Accessibility and Local Network, and apps it starts by executable inherit them: no dialog, no re-grant after a rebuild.
   ```sh

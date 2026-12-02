@@ -82,7 +82,7 @@ var (
 func (k keyring) keychain() string { return filepath.Join(secretsDir(), k.name+".keychain-db") }
 func (k keyring) passFile() string { return filepath.Join(secretsDir(), k.name+".pass") }
 
-func signingKeychain() string { return appKeys.keychain() }
+func signingKeychain() string                     { return appKeys.keychain() }
 func signingIdentity(create bool) (string, error) { return appKeys.identity(create) }
 
 // identity returns the certificate's SHA-1, creating the keychain and

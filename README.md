@@ -46,7 +46,7 @@ outboard prune --dry-run                                          # what would b
 outboard upgrade mise --manifest manifests/versions.json          # one pinned tool: upgrade, smoke-test, pin (or roll back)
 ```
 
-Lanes: `heavy` (1), `light` (4), `gui` (1). Exit codes: `69` means the Mac is unreachable (don't retry) and `75` means the worktree is busy. Agent-facing guides: [mac-build](skills/mac-build/SKILL.md), [ios-expo](skills/ios-expo/SKILL.md), [macos-app](skills/macos-app/SKILL.md), [webkit-safari](skills/webkit-safari/SKILL.md).
+Lanes: `heavy` (1), `light` (4), `gui` (1). Exit codes: `69` means the Mac is unreachable (don't retry) and `75` means the worktree is busy. Agent-facing guides: [mac-build](skills/mac-build/SKILL.md), [ios-expo](skills/ios-expo/SKILL.md), [ios-app](skills/ios-app/SKILL.md), [macos-app](skills/macos-app/SKILL.md), [webkit-safari](skills/webkit-safari/SKILL.md).
 
 Configuration: `~/.config/outboard/config.json` → `{"host": "codebox-macbook"}` (first-time setup of a Linux T3 Code environment: [docs/t3-code.md](docs/t3-code.md)). Per repo, `.outboard.json` → `{"xcode": "26.1", "include": [".env.ios"], "exclude": ["big-assets/"], "lane": "heavy"}`.
 

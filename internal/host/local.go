@@ -1,19 +1,166 @@
 package host
 
 import (
+	"bytes"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"outboard/internal/mac"
+	"outboard/skills"
 )
 
 // Setup for agents working on the Mac itself, in a T3 Code session there,
 // and for the human who checks on it remotely. See docs/architecture.md
 // ("Working on the Mac itself").
+
+// Agent skills. Sessions on this Mac find the outboard skills (mac-build,
+// macos-app, ios-app...) the same way Linux sessions do: one folder per skill
+// in the agent's skills directory. Setup writes the copy embedded in this
+// binary to ~/.outboard/skills and links each skill into ~/.claude/skills,
+// and ~/.codex/skills when Codex is set up.
+
+func skillsDir(root mac.Root) string { return root.Path("skills") }
+
+func agentSkillDirs() []string {
+	dirs := []string{filepath.Join(home(), ".claude", "skills")}
+	if fileExists(filepath.Join(home(), ".codex")) {
+		dirs = append(dirs, filepath.Join(home(), ".codex", "skills"))
+	}
+	return dirs
+}
+
+// embeddedSkills lists the skill names in this binary.
+func embeddedSkills() []string {
+	es, _ := fs.ReadDir(skills.FS, ".")
+	var names []string
+	for _, e := range es {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// skillsDrift says what differs from the embedded skills, "" when nothing.
+func skillsDrift(root mac.Root) string {
+	var bad []string
+	fs.WalkDir(skills.FS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		want, _ := skills.FS.ReadFile(p)
+		if got, err := os.ReadFile(filepath.Join(skillsDir(root), p)); err != nil || !bytes.Equal(got, want) {
+			bad = append(bad, p+" out of date")
+		}
+		return nil
+	})
+	for _, dir := range agentSkillDirs() {
+		for _, n := range embeddedSkills() {
+			l := filepath.Join(dir, n)
+			if t, err := os.Readlink(l); err != nil || t != filepath.Join(skillsDir(root), n) {
+				if st, err := os.Lstat(l); err == nil && st.Mode()&fs.ModeSymlink == 0 {
+					continue // the user's own folder of that name: left alone
+				}
+				bad = append(bad, l+" not linked")
+			}
+		}
+		for _, l := range staleSkillLinks(root, dir) {
+			bad = append(bad, l+" left from a removed skill")
+		}
+	}
+	return strings.Join(bad, "; ")
+}
+
+// staleSkillLinks are links into skillsDir for skills this binary no longer has.
+func staleSkillLinks(root mac.Root, dir string) []string {
+	es, _ := os.ReadDir(dir)
+	have := map[string]bool{}
+	for _, n := range embeddedSkills() {
+		have[n] = true
+	}
+	var stale []string
+	for _, e := range es {
+		l := filepath.Join(dir, e.Name())
+		t, err := os.Readlink(l)
+		if err == nil && strings.HasPrefix(t, skillsDir(root)+"/") && !have[e.Name()] {
+			stale = append(stale, l)
+		}
+	}
+	return stale
+}
+
+func installSkills(root mac.Root) error {
+	tmp := skillsDir(root) + ".tmp"
+	os.RemoveAll(tmp)
+	err := fs.WalkDir(skills.FS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(tmp, p)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		b, err := skills.FS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if strings.HasSuffix(p, ".sh") {
+			mode = 0o755
+		}
+		return os.WriteFile(dst, b, mode)
+	})
+	if err != nil {
+		return err
+	}
+	os.RemoveAll(skillsDir(root))
+	if err := os.Rename(tmp, skillsDir(root)); err != nil {
+		return err
+	}
+	for _, dir := range agentSkillDirs() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		for _, l := range staleSkillLinks(root, dir) {
+			os.Remove(l)
+		}
+		for _, n := range embeddedSkills() {
+			l := filepath.Join(dir, n)
+			if st, err := os.Lstat(l); err == nil && st.Mode()&fs.ModeSymlink == 0 {
+				continue
+			}
+			os.Remove(l)
+			if err := os.Symlink(filepath.Join(skillsDir(root), n), l); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func agentSkillsStep(root mac.Root) step {
+	return step{
+		name: "agent-skills",
+		check: func() (bool, string) {
+			if !managesDisplay(root) {
+				return true, "dev root: the default root installs the skills"
+			}
+			if d := skillsDrift(root); d != "" {
+				return false, d
+			}
+			return true, strings.Join(embeddedSkills(), ", ") + " in " + strings.Join(agentSkillDirs(), " and ") +
+				": agent sessions on this Mac load them like Linux ones"
+		},
+		apply: func() (string, error) { return "installed", installSkills(root) },
+	}
+}
 
 // devSigningStep creates the identity `outboard mac sign` uses, so apps built
 // on this Mac keep their privacy grants across rebuilds.
