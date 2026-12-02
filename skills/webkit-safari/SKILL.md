@@ -87,4 +87,4 @@ Playwright's macOS WebKit is not Safari. It shares WebCore and the macOS text st
 - A cancelled job kills `safaridriver`. Safari stays open in automation mode, and the next session still works.
 - `session not created … Allow Remote Automation`: tell the human to run `outboard doctor`, then `outboard setup` (`sudo safaridriver --enable`). Doctor opens a real session.
 - Safari's automation window starts with no cookies, logins or extensions.
-- The gui lane is shared with desktop-app checks (`macos-gpui`) and simulator installs. Keep jobs short: open, check, close.
+- The gui lane is shared with desktop-app checks (`macos-app`) and simulator installs. Keep jobs short: open, check, close.

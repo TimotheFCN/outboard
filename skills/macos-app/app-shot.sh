@@ -15,6 +15,10 @@
 #      ARGS: arguments, word-split · OUT=shots/app.png · TIMEOUT=30 (s, for
 #      the window) · SETTLE=1 (s after the window appears, for the first
 #      frames) · KEEP=0 (1: leave the app running when the job ends)
+#      WINDOW=0: an app without a window at launch (menu bar extra, agent):
+#      wait SETTLE, check it is still running, print {pid,launch_s} and leave
+#      it running for agent-device to open its menu
+
 # Prints one JSON line {pid,window,title,bounds,screenshot,launch_s}. Exit 1
 # if the app exits early, shows no window, or every capture is blank.
 set -euo pipefail
@@ -45,6 +49,12 @@ else
   # shellcheck disable=SC2086
   "$APP" ${ARGS:-} >"$LOG" 2>&1 &
   PID=$!
+fi
+if [ "${WINDOW:-1}" = 0 ]; then
+  sleep "$SETTLE"
+  kill -0 "$PID" 2>/dev/null || { echo "app exited during launch; its output:" >&2; tail -20 "$LOG" >&2; exit 1; }
+  jq -nc --argjson pid "$PID" --arg l "$(echo "$(date +%s.%N) - $T0" | bc)" '{pid:$pid, launch_s:($l|tonumber*10|round/10), running:true}'
+  exit 0
 fi
 [ "${KEEP:-0}" = 1 ] || trap 'kill $PID 2>/dev/null; sleep 0.5; kill -9 $PID 2>/dev/null || true' EXIT
 

@@ -217,7 +217,7 @@ Test bed: [Zedis](https://github.com/vicanso/zedis) at `6ff52b0`. It is a Redis 
   - A later run of the skill's command from two fresh worktrees on codebox-01 took 1.5–1.9 s wall.
 - **Disk:** one debug target is 8.1 GB. A shared target is one per repo; an xcslot slot holding its own `target/` would be one per slot, up to 3.
 - **Jobs needed `cargo` on PATH.** Homebrew's rustup keeps its proxies in `/opt/homebrew/opt/rustup/bin`. The job PATH now includes that and `~/.cargo/bin` when they exist. This changes the job env once, so the next Xcode build re-plans once.
-- **Launch and capture** (gui lane, `skills/macos-gpui/app-shot.sh`): Zedis showed its window 3.6 s after launch. The whole job took 6.4 s, and the 1200×751 window capture was not blank, with the lid closed on the virtual display. The app kept its state in the agent's home between runs: the welcome dialog didn't come back.
+- **Launch and capture** (gui lane, `skills/macos-gpui/app-shot.sh`, now `skills/macos-app/`): Zedis showed its window 3.6 s after launch. The whole job took 6.4 s, and the 1200×751 window capture was not blank, with the lid closed on the virtual display. The app kept its state in the agent's home between runs: the welcome dialog didn't come back.
 
 ## Peekaboo evaluation (2026-11-30)
 
@@ -236,7 +236,7 @@ The brief suggests [Peekaboo](https://github.com/openclaw/Peekaboo) (MIT) for GU
 - Its bridge daemon outlives jobs, which breaks the gui lane's single-owner rule.
 - Its UI automation (click/type) needs Accessibility, granted to its own host process: another TCC holder to pin and re-grant.
 
-A Developer ID binary would keep its TCC grants across updates (they key on the team, not the cdhash), which was the one real advantage over ad-hoc-signed pueued; Outboard.app's local certificate now does the same. Revisit if agents need to drive GUIs rather than look at them. The `macos-gpui` skill's `app-shot.sh` uses the native path, plus a JXA blank check.
+A Developer ID binary would keep its TCC grants across updates (they key on the team, not the cdhash), which was the one real advantage over ad-hoc-signed pueued; Outboard.app's local certificate now does the same. Revisit if agents need to drive GUIs rather than look at them. The `macos-app` skill's `app-shot.sh` (then `macos-gpui`) uses the native path, plus a JXA blank check.
 
 ## Simlock facts (for spike 1)
 
@@ -306,6 +306,7 @@ Follow-up to the KEFbar menu bar app, built by agents in a T3 session on this Ma
 - **Local Network status:** a Bonjour browse (`nw_browser`) reported no error while Outboard's prompt was unanswered, so it can't tell that from "allowed". A TCP connect to the router can: from a gui-lane job (Outboard, prompt unanswered) it failed in 1 ms with `EHOSTUNREACH` (errno 65), and DNS through the router timed out. From the T3 session (t3, allowed), DNS through the router answered. The probe connects to the router on port 53 and takes about 25 ms.
 - **Responsible process for jobs:** confirmed with that same test. A gui-lane job got Outboard's Local Network state, not t3's, although the job was queued from a t3 session.
 - **Apps under test inherit Outboard's grants:** a test app that was never granted anything (ad-hoc signed, showing `AXIsProcessTrusted()` in its title) reported "trusted" when `app-shot.sh` started its executable from the gui lane, and "untrusted" with `LAUNCH=open` (LaunchServices). Launch 0.5–0.6 s. Calculator, which is sandboxed, went through LaunchServices automatically.
+- **A menu bar app end to end** (a stand-in for KEFbar, which has no window): `app-shot.sh` with `WINDOW=0` left it running after its job. In the next gui jobs, agent-device opened it with `--surface menubar`, listed the status item and its menu, and `press` opened the menu, which `screencapture -R` captured. The app reported Accessibility "trusted" in its own menu. No dialog appeared. The ad-hoc build flags in the skill (`CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=`) built KEFbar in 10 s.
 - **agent-device from the gui lane:** `open app.kefbar.KEFbar --platform macos --surface menubar` and `snapshot -i` returned the app's menu bar item, with no new dialog. A stale agent-device session from the earlier, cancelled test agent held the Mac "device" (`DEVICE_IN_USE`) until closed with `agent-device close --session …`.
 - **Signing:** `outboard mac sign` on a copy of KEFbar took 0.6 s. The requirement became `identifier "app.kefbar.KEFbar" and certificate leaf = H"496b…"`, and `get-task-allow` was kept. A test app with an embedded framework under hardened runtime failed to launch when signed ad-hoc and when signed with the local certificate ("mapping process and mapped file (non-platform) have different Team IDs"). It launched after `mac sign` added `disable-library-validation`.
 - **Grants across an Outboard.app rebuild:** setup rebuilt the app twice (new `agent.m`, new Info.plist key). Screen Recording and Accessibility stayed on both times.
