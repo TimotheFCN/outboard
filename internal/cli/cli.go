@@ -56,11 +56,16 @@ Host
   status                       lanes, locks, disk, memory, Xcodes
   doctor [--no-screenshot]     read-only health check (real gui-lane screenshot for TCC)
   setup [--check]              bring the Mac to the documented state; lists human-only steps
+  prompts [--shots] [--open] [--dismiss]
+                               permission/password dialogs on the Mac's screen, and the
+                               System Settings switch that settles each (they can't be clicked remotely)
   upgrade TOOL [--check] [--keep] [--rollback] [--manifest FILE]
                                upgrade one pinned tool, smoke-test, pin it or roll back
                                (FILE: outboard's manifests/versions.json, patched on success)
   prune [--dry-run]            evict idle/deleted-worktree copies, old jobs and binaries
   install-remote               upload the Mac binary matching this version
+  mac sign APP.app...          on the Mac: re-sign an app with the stable local dev identity,
+                               so its permissions survive rebuilds
   version
 
 Global flags: --json (or OUTBOARD_JSON=1) for machine-readable output.
@@ -148,6 +153,8 @@ func Main(args []string) int {
 		return a.emit(h, func() { fmt.Fprintf(a.out, "installed outboard %s on %s (%s)\n", h.Version, a.t.Describe(), h.Root) })
 	case "setup", "doctor":
 		return a.cmdHost(ctx, cmd, rest)
+	case "prompts":
+		return a.cmdPrompts(ctx, rest)
 	case "upgrade":
 		return a.cmdUpgrade(ctx, rest)
 	case "prune":
@@ -187,10 +194,53 @@ func macMain(args []string) int {
 			time.Sleep(6 * time.Hour)
 		}
 	}
-	if args[0] == "setup" || args[0] == "doctor" || args[0] == "upgrade" {
+	if args[0] == "sign" {
+		return signMain(args[1:])
+	}
+	if args[0] == "setup" || args[0] == "doctor" || args[0] == "upgrade" || args[0] == "prompts" {
 		return host.Serve(args[0], os.Stdin, os.Stdout)
 	}
 	return mac.Serve(args[0], os.Stdin, os.Stdout)
+}
+
+// signMain is `outboard mac sign [--json] APP...`, run on the Mac itself
+// (a T3 session there, or a job): see host.SignApp.
+func signMain(args []string) int {
+	asJSON := os.Getenv("OUTBOARD_JSON") == "1"
+	var apps []string
+	for _, x := range args {
+		if x == "--json" {
+			asJSON = true
+			continue
+		}
+		apps = append(apps, x)
+	}
+	if len(apps) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: outboard mac sign [--json] APP.app...")
+		return ExitUsage
+	}
+	var res []*host.SignResult
+	for _, p := range apps {
+		r, err := host.SignApp(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "outboard mac sign:", err)
+			return ExitFailed
+		}
+		res = append(res, r)
+	}
+	if asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		enc.Encode(res)
+		return ExitOK
+	}
+	for _, r := range res {
+		fmt.Printf("signed %s (%d nested) with %s\n  requirement: %s\n", r.Path, len(r.Nested), r.Identity, r.Requirement)
+		if len(r.Added) > 0 {
+			fmt.Printf("  added entitlements: %s (embedded frameworks under hardened runtime)\n", strings.Join(r.Added, ", "))
+		}
+	}
+	return ExitOK
 }
 
 // emit prints v as JSON, or calls human for text output.
@@ -809,6 +859,52 @@ func (a *app) cmdHost(ctx context.Context, cmd string, args []string) int {
 		return ExitFailed
 	}
 	return ExitOK
+}
+
+func (a *app) cmdPrompts(ctx context.Context, args []string) int {
+	fs := newFlags("prompts")
+	shots := fs.Bool("shots", false, "capture each dialog (on the Mac; `outboard pull` the path)")
+	open := fs.Bool("open", false, "open the System Settings pane that settles the first dialog, on the Mac's screen")
+	dismiss := fs.Bool("dismiss", false, "close the dialogs, unanswered")
+	if fs.Parse(args) != nil {
+		return ExitUsage
+	}
+	opts, _ := json.Marshal(host.PromptsOptions{Shots: *shots, Open: *open, Dismiss: *dismiss})
+	var rep host.PromptsReport
+	if _, err := client.Call(ctx, a.t, "prompts", proto.Request{Options: opts}, &rep); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(rep, func() {
+		if len(rep.Dialogs) == 0 {
+			fmt.Fprintln(a.out, "no permission or password dialogs on screen")
+		}
+		for _, d := range rep.Dialogs {
+			who := ""
+			if d.App != "" {
+				who = " for " + d.App
+			}
+			fmt.Fprintf(a.out, "%s%s (%s, pid %d)\n", d.Kind, who, d.Owner, d.PID)
+			for _, t := range d.Texts {
+				fmt.Fprintf(a.out, "  %q\n", t)
+			}
+			if len(d.Buttons) > 0 {
+				fmt.Fprintf(a.out, "  buttons: %s\n", strings.Join(d.Buttons, " | "))
+			}
+			if d.Screenshot != "" {
+				fmt.Fprintf(a.out, "  capture: %s\n", d.Screenshot)
+			}
+			fmt.Fprintf(a.out, "  -> %s\n", d.Fix)
+		}
+		if rep.Opened != "" {
+			fmt.Fprintf(a.out, "opened %s\n", rep.Opened)
+		}
+		for _, x := range rep.Dismissed {
+			fmt.Fprintf(a.out, "dismissed %s\n", x)
+		}
+		if rep.Note != "" {
+			fmt.Fprintln(a.out, rep.Note)
+		}
+	})
 }
 
 func (a *app) cmdUpgrade(ctx context.Context, args []string) int {

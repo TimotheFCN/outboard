@@ -7,8 +7,11 @@
 #   outboard run --lane gui --wait 3m --env APP=target/debug/myapp \
 #     --sh -- "$(cat <this skill>/app-shot.sh)"
 #
-# Env: APP (required): an executable (run directly), or a .app bundle
-#        (launched as a new instance through LaunchServices, like a user would)
+# Env: APP (required): an executable, or a .app bundle. Both run directly,
+#        as children of the job, so macOS checks Outboard's permissions
+#        (Screen Recording, Accessibility, Local Network) instead of asking for
+#        the app's own. Sandboxed bundles, and LAUNCH=open, go through
+#        LaunchServices like a user's double-click: the app's own permissions.
 #      ARGS: arguments, word-split · OUT=shots/app.png · TIMEOUT=30 (s, for
 #      the window) · SETTLE=1 (s after the window appears, for the first
 #      frames) · KEEP=0 (1: leave the app running when the job ends)
@@ -21,10 +24,17 @@ mkdir -p "$(dirname "$OUT")"
 LOG=${OUT%.png}.log
 T0=$(date +%s.%N)
 if [ -d "$APP" ]; then
-  # Sandboxed apps refuse to run their executable directly; a bundle goes
-  # through LaunchServices, and the pid is the newest process of its binary.
   APP=$(cd "$APP" && pwd -P)
   BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+  # Sandboxed apps refuse to run their executable directly.
+  codesign -d --entitlements - "$APP" 2>/dev/null | grep -q 'com.apple.security.app-sandbox' && LAUNCH=${LAUNCH:-open}
+fi
+if [ -d "$APP" ] && [ "${LAUNCH:-exec}" = exec ]; then
+  # shellcheck disable=SC2086
+  "$BIN" ${ARGS:-} >"$LOG" 2>&1 &
+  PID=$!
+elif [ -d "$APP" ]; then
+  # Through LaunchServices; the pid is the newest process of its binary.
   # shellcheck disable=SC2086
   open -n -a "$APP" --stdout "$PWD/$LOG" --stderr "$PWD/$LOG" ${ARGS:+--args $ARGS}
   PID=

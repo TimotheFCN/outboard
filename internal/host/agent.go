@@ -43,6 +43,9 @@ func appExec(root mac.Root) string {
 func appStamp(root mac.Root) string      { return root.Path("libexec", "outboard-agent.src") }
 func servicesPath(root mac.Root) string  { return root.Path("agent", "services.json") }
 func requestedPath(root mac.Root) string { return root.Path("agent", "permissions-requested") }
+func netRequestedPath(root mac.Root) string {
+	return root.Path("agent", "local-network-requested")
+}
 
 func appName(root mac.Root) string {
 	if labelSuffix(root) == "" {
@@ -59,34 +62,49 @@ func appName(root mac.Root) string {
 // rebuild keeps; an ad-hoc signature pins the cdhash instead, and every
 // rebuild would lose the grants. The certificate needs no trust settings
 // (codesign and TCC only compare hashes), so creating it shows no prompt.
-const signingCN = "outboard local signing"
+func secretsDir() string { return filepath.Join(home(), ".outboard-secrets") }
 
-func secretsDir() string      { return filepath.Join(home(), ".outboard-secrets") }
-func signingKeychain() string { return filepath.Join(secretsDir(), "signing.keychain-db") }
-func signingPassFile() string { return filepath.Join(secretsDir(), "signing.pass") }
+// keyring is one self-signed code-signing identity in its own keychain.
+type keyring struct {
+	cn   string // certificate common name
+	name string // file stem under secretsDir
+	lost string // what losing it costs, for error messages
+}
 
-var identityRE = regexp.MustCompile(`([0-9A-F]{40}) "` + signingCN + `"`)
+// appKeys signs Outboard.app; devKeys signs apps under development on this
+// Mac (`outboard mac sign`). Separate, so nothing an agent signs can carry
+// Outboard's identity, and so its grants.
+var (
+	appKeys = keyring{cn: "outboard local signing", name: "signing", lost: "one re-grant"}
+	devKeys = keyring{cn: "outboard dev signing", name: "dev-signing", lost: "re-granting each app signed with it"}
+)
 
-// signingIdentity returns the certificate's SHA-1, creating the keychain and
-// certificate on first use when create is set. Losing them means one
-// re-grant (a new certificate is a new identity); setup recreates them.
-func signingIdentity(create bool) (string, error) {
-	if !create && !fileExists(signingKeychain()) {
-		return "", fmt.Errorf("no signing identity yet (%s)", signingKeychain())
+func (k keyring) keychain() string { return filepath.Join(secretsDir(), k.name+".keychain-db") }
+func (k keyring) passFile() string { return filepath.Join(secretsDir(), k.name+".pass") }
+
+func signingKeychain() string { return appKeys.keychain() }
+func signingIdentity(create bool) (string, error) { return appKeys.identity(create) }
+
+// identity returns the certificate's SHA-1, creating the keychain and
+// certificate on first use when create is set. Losing them means re-grants
+// (a new certificate is a new identity); setup recreates them.
+func (k keyring) identity(create bool) (string, error) {
+	if !create && !fileExists(k.keychain()) {
+		return "", fmt.Errorf("no signing identity yet (%s)", k.keychain())
 	}
-	if fileExists(signingKeychain()) {
-		pw, err := os.ReadFile(signingPassFile())
+	if fileExists(k.keychain()) {
+		pw, err := os.ReadFile(k.passFile())
 		if err != nil {
-			return "", fmt.Errorf("signing keychain without its password file %s: remove %s to start over (one re-grant)", signingPassFile(), signingKeychain())
+			return "", fmt.Errorf("signing keychain without its password file %s: remove %s to start over (%s)", k.passFile(), k.keychain(), k.lost)
 		}
-		if out, err := run(15*time.Second, "/usr/bin/security", "unlock-keychain", "-p", strings.TrimSpace(string(pw)), signingKeychain()); err != nil {
+		if out, err := run(15*time.Second, "/usr/bin/security", "unlock-keychain", "-p", strings.TrimSpace(string(pw)), k.keychain()); err != nil {
 			return "", fmt.Errorf("unlock signing keychain: %s", out)
 		}
-		out, _ := run(15*time.Second, "/usr/bin/security", "find-identity", "-p", "codesigning", signingKeychain())
-		if m := identityRE.FindStringSubmatch(out); m != nil {
+		out, _ := run(15*time.Second, "/usr/bin/security", "find-identity", "-p", "codesigning", k.keychain())
+		if m := regexp.MustCompile(`([0-9A-F]{40}) "` + regexp.QuoteMeta(k.cn) + `"`).FindStringSubmatch(out); m != nil {
 			return m[1], nil
 		}
-		return "", fmt.Errorf("no %q identity in %s: remove it to start over (one re-grant)", signingCN, signingKeychain())
+		return "", fmt.Errorf("no %q identity in %s: remove it to start over (%s)", k.cn, k.keychain(), k.lost)
 	}
 	if err := os.MkdirAll(secretsDir(), 0o700); err != nil {
 		return "", err
@@ -94,22 +112,22 @@ func signingIdentity(create bool) (string, error) {
 	pwb := make([]byte, 24)
 	rand.Read(pwb)
 	pw := hex.EncodeToString(pwb)
-	if err := os.WriteFile(signingPassFile(), []byte(pw+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(k.passFile(), []byte(pw+"\n"), 0o600); err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp(secretsDir(), "signing-")
+	tmp, err := os.MkdirTemp(secretsDir(), k.name+"-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	keyPEM, certPEM, err := selfSignedCodeSigning()
+	keyPEM, certPEM, err := selfSignedCodeSigning(k.cn)
 	if err != nil {
 		return "", err
 	}
 	kf, cf := filepath.Join(tmp, "key.pem"), filepath.Join(tmp, "cert.pem")
 	os.WriteFile(kf, keyPEM, 0o600)
 	os.WriteFile(cf, certPEM, 0o600)
-	kc := signingKeychain()
+	kc := k.keychain()
 	for _, args := range [][]string{
 		{"create-keychain", "-p", pw, kc}, // not added to the search list
 		{"set-keychain-settings", kc},     // no auto-lock
@@ -124,10 +142,10 @@ func signingIdentity(create bool) (string, error) {
 			return "", fmt.Errorf("security %s: %s", args[0], lastLineOf(out))
 		}
 	}
-	return signingIdentity(false)
+	return k.identity(false)
 }
 
-func selfSignedCodeSigning() (keyPEM, certPEM []byte, err error) {
+func selfSignedCodeSigning(cn string) (keyPEM, certPEM []byte, err error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, nil, err
@@ -135,7 +153,7 @@ func selfSignedCodeSigning() (keyPEM, certPEM []byte, err error) {
 	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: signingCN},
+		Subject:               pkix.Name{CommonName: cn},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().AddDate(30, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -167,6 +185,7 @@ func appInfoPlist(root mac.Root) string {
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>outboard jobs reach dev servers and devices on your network.</string>
+  <key>NSBonjourServices</key><array><string>_outboard-probe._tcp</string></array>
   <key>NSAppleEventsUsageDescription</key><string>outboard jobs drive the apps they test.</string>
 </dict>
 </plist>
@@ -237,7 +256,7 @@ func buildApp(root mac.Root, cert string) error {
 		return err
 	}
 	if out, err := run(3*time.Minute, "/usr/bin/xcrun", "clang", "-fobjc-arc", "-O2", "-o", filepath.Join(macos, "Outboard"), src,
-		"-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "ApplicationServices"); err != nil {
+		"-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "ApplicationServices", "-framework", "Network"); err != nil {
 		return fmt.Errorf("building outboard-agent (needs Xcode): %s", out)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "Contents", "Info.plist"), []byte(appInfoPlist(root)), 0o644); err != nil {
@@ -266,51 +285,104 @@ func buildApp(root mac.Root, cert string) error {
 type appStatus struct {
 	ScreenRecording bool   `json:"screen_recording"`
 	Accessibility   bool   `json:"accessibility"`
+	LocalNetwork    string `json:"local_network,omitempty"` // allowed, denied (or not answered), unknown…; "" when not checked
 	Bundle          string `json:"bundle"`
 }
+
+func (s appStatus) localNetworkOn() bool { return s.LocalNetwork == "allowed" }
 
 // queryApp runs Outboard.app through LaunchServices, so macOS checks the
 // app's own grants (run from a shell, it would check the shell's).
 func queryApp(root mac.Root, verb string) (appStatus, error) {
 	var st appStatus
+	return st, runApp(root, &st, verb)
+}
+
+// runApp runs one Outboard.app verb through LaunchServices and decodes the
+// JSON it prints.
+func runApp(root mac.Root, v any, args ...string) error {
 	if !fileExists(appExec(root)) {
-		return st, fmt.Errorf("%s not built", appPath(root))
+		return fmt.Errorf("%s not built", appPath(root))
 	}
 	os.MkdirAll(root.Path("tmp"), 0o755)
-	out := root.Path("tmp", fmt.Sprintf("app-%s-%d.json", verb, time.Now().UnixNano()))
+	out := root.Path("tmp", fmt.Sprintf("app-%s-%d.json", args[0], time.Now().UnixNano()))
 	defer os.Remove(out)
 	// `open -W` complains ("Unable to block on applications") when the app
 	// exits before it starts watching; the output file is what counts.
-	o, oerr := run(60*time.Second, "/usr/bin/open", "-W", "-n", "-g", "-a", appPath(root), "--stdout", out, "--stderr", "/dev/null", "--args", verb)
+	oargs := append([]string{"-W", "-n", "-g", "-a", appPath(root), "--stdout", out, "--stderr", "/dev/null", "--args"}, args...)
+	o, oerr := run(60*time.Second, "/usr/bin/open", oargs...)
 	b, _ := os.ReadFile(out)
-	if err := json.Unmarshal(b, &st); err != nil {
+	if err := json.Unmarshal(b, v); err != nil {
 		if oerr != nil {
-			return st, fmt.Errorf("open %s: %s (is %s logged in at the Mac?)", appPath(root), o, os.Getenv("USER"))
+			return fmt.Errorf("open %s: %s (is %s logged in at the Mac?)", appPath(root), o, os.Getenv("USER"))
 		}
-		return st, fmt.Errorf("%s %s: unreadable output %q", appPath(root), verb, b)
+		return fmt.Errorf("%s %s: unreadable output %q", appPath(root), args[0], b)
 	}
-	return st, nil
+	return nil
+}
+
+// appGrants is status plus Local Network, which is only probed once it has
+// been asked for: the first probe ever would show macOS's prompt.
+func appGrants(root mac.Root) (appStatus, error) {
+	if !fileExists(netRequestedPath(root)) {
+		return queryApp(root, "status")
+	}
+	return queryApp(root, "netstatus")
 }
 
 func (s appStatus) detail() string {
 	on := map[bool]string{true: "on", false: "off"}
-	return "Outboard: Screen Recording " + on[s.ScreenRecording] + ", Accessibility " + on[s.Accessibility]
+	d := "Outboard: Screen Recording " + on[s.ScreenRecording] + ", Accessibility " + on[s.Accessibility]
+	switch s.LocalNetwork {
+	case "":
+		return d + ", Local Network not asked yet"
+	case "allowed":
+		return d + ", Local Network on"
+	case "denied":
+		return d + ", Local Network off"
+	}
+	return d + ", Local Network " + s.LocalNetwork
+}
+
+func (s appStatus) complete() bool {
+	return s.ScreenRecording && s.Accessibility && s.localNetworkOn()
 }
 
 const (
-	settingsScreen = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
-	settingsAX     = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+	settingsPrivacy = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?"
+	settingsScreen  = settingsPrivacy + "Privacy_ScreenCapture"
+	settingsAX      = settingsPrivacy + "Privacy_Accessibility"
+	settingsLAN     = settingsPrivacy + "Privacy_LocalNetwork"
 )
 
 func grantFix(root mac.Root) string {
 	return "human step, at the Mac or over Screen Sharing: System Settings → Privacy & Security → turn on " + appName(root) +
-		" under Screen & System Audio Recording and under Accessibility (\"Device Control and Data Access\" on macOS 27); both lists already show it. " +
-		"`outboard setup --permissions` opens the pane and waits for you. This is the only grant outboard needs, and it survives upgrades."
+		" under Screen & System Audio Recording, under Accessibility (\"Device Control and Data Access\" on macOS 27) and under Local Network; all three lists already show it. " +
+		"`outboard setup --permissions` opens each pane and waits for you. Apps that jobs launch inherit these grants, and they survive upgrades."
+}
+
+// requestOnce shows macOS's prompts and lists Outboard in System Settings.
+// macOS prompts on the first request only; later ones are silent, so it
+// runs again only when forced (setup --permissions).
+func requestOnce(root mac.Root, force bool) {
+	stamp := []byte(time.Now().UTC().Format(time.RFC3339) + "\n")
+	if !fileExists(requestedPath(root)) || force {
+		queryApp(root, "request")
+		os.MkdirAll(filepath.Dir(requestedPath(root)), 0o755)
+		os.WriteFile(requestedPath(root), stamp, 0o644)
+	}
+	if !fileExists(netRequestedPath(root)) || force {
+		queryApp(root, "request-net")
+		os.MkdirAll(filepath.Dir(netRequestedPath(root)), 0o755)
+		os.WriteFile(netRequestedPath(root), stamp, 0o644)
+	}
 }
 
 // permissionsStep asks macOS for everything outboard's jobs need, once:
-// Screen Recording (captures) and Accessibility (driving UIs). The request
-// adds Outboard to both lists, so the human only flips two switches.
+// Screen Recording (captures), Accessibility (driving UIs) and Local Network
+// (apps under test that talk to devices on the LAN). The request adds
+// Outboard to all three lists, so the human only flips switches. Jobs run
+// under Outboard, and so does any app a job starts by its executable.
 func permissionsStep(root mac.Root, o Options) step {
 	return step{
 		name: "permissions",
@@ -318,39 +390,39 @@ func permissionsStep(root mac.Root, o Options) step {
 			if !managesDisplay(root) {
 				return true, "dev root: uses no grants"
 			}
-			st, err := queryApp(root, "status")
+			st, err := appGrants(root)
 			if err != nil {
 				return false, err.Error()
 			}
-			return st.ScreenRecording && st.Accessibility, st.detail()
+			return st.complete(), st.detail()
 		},
 		manual: func() string {
 			if o.DryRun || !managesDisplay(root) || !fileExists(appExec(root)) {
 				return grantFix(root)
 			}
-			// macOS shows its prompts on the first request only; later ones
-			// are silent, so repeat it only when asked to.
-			if !fileExists(requestedPath(root)) || o.Permissions {
-				queryApp(root, "request")
-				os.MkdirAll(filepath.Dir(requestedPath(root)), 0o755)
-				os.WriteFile(requestedPath(root), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
-			}
+			requestOnce(root, o.Permissions)
 			if !o.Permissions {
 				return grantFix(root)
 			}
-			run(10*time.Second, "/usr/bin/open", settingsScreen)
-			opened := settingsScreen
+			var opened string
 			for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
-				st, err := queryApp(root, "status")
+				st, err := appGrants(root)
 				if err != nil {
 					continue
 				}
-				if st.ScreenRecording && st.Accessibility {
+				if st.complete() {
 					return "granted: " + st.detail() + "; rerun `outboard setup` to finish"
 				}
-				if st.ScreenRecording && opened != settingsAX {
-					run(10*time.Second, "/usr/bin/open", settingsAX)
-					opened = settingsAX
+				next := settingsLAN
+				switch {
+				case !st.ScreenRecording:
+					next = settingsScreen
+				case !st.Accessibility:
+					next = settingsAX
+				}
+				if next != opened {
+					run(10*time.Second, "/usr/bin/open", next)
+					opened = next
 				}
 			}
 			return "timed out after 10 min waiting for the switches. " + grantFix(root)
@@ -627,7 +699,7 @@ func agentChecks(root mac.Root) []Check {
 	if !managesDisplay(root) {
 		return out
 	}
-	st, err := queryApp(root, "status")
+	st, err := appGrants(root)
 	switch {
 	case err != nil:
 		out = append(out, Check{Name: "permissions", Status: Fail, Detail: err.Error(), Fix: "`outboard setup`"})
@@ -641,6 +713,8 @@ func agentChecks(root mac.Root) []Check {
 		out = append(out, Check{Name: "permissions", Status: Fail, Detail: st.detail() + ": GUI captures come back blank", Fix: grantFix(root)})
 	case !st.Accessibility:
 		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": jobs can't drive UIs", Fix: grantFix(root)})
+	case !st.localNetworkOn():
+		out = append(out, Check{Name: "permissions", Status: Warn, Detail: st.detail() + ": apps under test can't reach devices on the LAN", Fix: grantFix(root)})
 	default:
 		out = append(out, Check{Name: "permissions", Status: OK, Detail: st.detail()})
 	}

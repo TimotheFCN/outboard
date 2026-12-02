@@ -26,11 +26,20 @@
 //   outboard-agent status     print {"screen_recording","accessibility",...}
 //   outboard-agent request    ask macOS for both (adds Outboard to both lists
 //                             in System Settings, with its prompts), then status
+//   outboard-agent netstatus  add "local_network": allowed|denied (a Bonjour
+//                             browse; the first one ever shows the prompt)
+//   outboard-agent request-net  the same, meant as the one-time request
+//   outboard-agent prompts [DIR]  list permission and password dialogs on
+//                             screen, with their text (Accessibility) and,
+//                             with DIR, a capture of each (Screen Recording)
 //
 // Built and signed by `outboard setup`; see internal/host/agent.go.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Network/Network.h>
+#import <dns_sd.h>
+#import <libproc.h>
 #import <spawn.h>
 #import <signal.h>
 #import <sys/wait.h>
@@ -49,17 +58,176 @@ static void logf_(NSString *fmt, ...) {
   fflush(stdout);
 }
 
-static int printStatus(void) {
-  NSDictionary *st = @{
+static void printJSON(id obj) {
+  NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:NSJSONWritingSortedKeys error:nil];
+  printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
+  fflush(stdout);
+}
+
+// Local Network has no API to read its state (TN3179). A Bonjour browse is
+// the documented trigger: the first one ever shows the prompt and lists the
+// app in System Settings; while access is off (denied, or not answered yet)
+// the browser waits with kDNSServiceErr_PolicyDenied. No denial within the
+// timeout means allowed.
+static NSString *localNetwork(double timeout) {
+  nw_browse_descriptor_t desc = nw_browse_descriptor_create_bonjour_service("_outboard-probe._tcp", "local.");
+  nw_browser_t b = nw_browser_create(desc, nw_parameters_create());
+  __block NSString *state = @"allowed";
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  nw_browser_set_queue(b, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+  nw_browser_set_state_changed_handler(b, ^(nw_browser_state_t st, nw_error_t err) {
+    if (err && nw_error_get_error_domain(err) == nw_error_domain_dns && nw_error_get_error_code(err) == kDNSServiceErr_PolicyDenied) {
+      state = @"denied";
+      dispatch_semaphore_signal(done);
+    } else if (st == nw_browser_state_failed) {
+      state = [NSString stringWithFormat:@"unknown (browse failed: %d)", err ? nw_error_get_error_code(err) : 0];
+      dispatch_semaphore_signal(done);
+    }
+  });
+  nw_browser_start(b);
+  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)));
+  nw_browser_cancel(b);
+  return state;
+}
+
+static NSMutableDictionary *status(void) {
+  return [@{
     @"bundle" : NSBundle.mainBundle.bundleIdentifier ?: @"",
     @"executable" : NSBundle.mainBundle.executablePath ?: @"",
     @"pid" : @(getpid()),
     @"screen_recording" : CGPreflightScreenCaptureAccess() ? @YES : @NO,
     @"accessibility" : AXIsProcessTrusted() ? @YES : @NO,
-  };
-  NSData *d = [NSJSONSerialization dataWithJSONObject:st options:NSJSONWritingSortedKeys error:nil];
-  printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
-  fflush(stdout);
+  } mutableCopy];
+}
+
+static int printStatus(void) {
+  printJSON(status());
+  return 0;
+}
+
+// ---- dialogs on screen ----
+//
+// Permission prompts ("“X” would like to access…"), password dialogs and
+// Gatekeeper alerts refuse synthetic clicks, from automation and from remote
+// screen sharing alike, so nothing can answer them but a person at the Mac.
+// Left alone they pile up on the gui lane's screen. This lists them, so
+// `outboard prompts` can say what each is and which System Settings switch
+// settles it.
+
+// Processes that draw such dialogs. A system process's window at the modal
+// panel level counts too, for the ones not listed here.
+static NSSet *promptOwners(void) {
+  return [NSSet setWithArray:@[
+    @"UserNotificationCenter", @"universalAccessAuthWarn", @"SecurityAgent", @"CoreServicesUIAgent", @"coreautha",
+    @"tccd", @"Install Command Line Developer Tools", @"AuthenticationServicesAgent", @"ScopedBookmarkAgent"
+  ]];
+}
+
+static NSString *axString(AXUIElementRef el, CFStringRef attr) {
+  CFTypeRef v = NULL;
+  if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return nil;
+  id o = CFBridgingRelease(v);
+  return [o isKindOfClass:NSString.class] && [o length] ? o : nil;
+}
+
+static void collect(AXUIElementRef el, NSMutableArray *texts, NSMutableArray *buttons, int depth) {
+  if (depth > 10) return;
+  NSString *role = axString(el, kAXRoleAttribute);
+  if ([role isEqual:@"AXStaticText"] || [role isEqual:@"AXTextArea"]) {
+    NSString *v = axString(el, kAXValueAttribute) ?: axString(el, kAXTitleAttribute);
+    if (v) [texts addObject:v];
+  } else if ([role isEqual:@"AXButton"]) {
+    NSString *t = axString(el, kAXTitleAttribute) ?: axString(el, kAXDescriptionAttribute);
+    if (t) [buttons addObject:t];
+  } else if ([role isEqual:@"AXTextField"] && ![axString(el, kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) {
+    NSString *t = axString(el, kAXPlaceholderValueAttribute) ?: axString(el, kAXDescriptionAttribute);
+    if (t) [texts addObject:[NSString stringWithFormat:@"[field: %@]", t]];
+  }
+  CFTypeRef kids = NULL;
+  if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+    for (id k in (__bridge NSArray *)kids) collect((__bridge AXUIElementRef)k, texts, buttons, depth + 1);
+    CFRelease(kids);
+  }
+}
+
+// The AX window of pid whose frame matches the CG bounds (else the only one).
+static AXUIElementRef axWindow(pid_t pid, NSDictionary *bounds) {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 2.0);
+  CFTypeRef wins = NULL;
+  AXUIElementRef found = NULL;
+  if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &wins) == kAXErrorSuccess && wins) {
+    NSArray *ws = (__bridge NSArray *)wins;
+    for (id w in ws) {
+      CFTypeRef pv = NULL, sv = NULL;
+      CGPoint p = {0};
+      CGSize sz = {0};
+      if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)w, kAXPositionAttribute, &pv) == kAXErrorSuccess && pv) {
+        AXValueGetValue(pv, kAXValueCGPointType, &p);
+        CFRelease(pv);
+      }
+      if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, &sv) == kAXErrorSuccess && sv) {
+        AXValueGetValue(sv, kAXValueCGSizeType, &sz);
+        CFRelease(sv);
+      }
+      if (fabs(p.x - [bounds[@"X"] doubleValue]) < 2 && fabs(p.y - [bounds[@"Y"] doubleValue]) < 2 &&
+          fabs(sz.width - [bounds[@"Width"] doubleValue]) < 2) {
+        found = (__bridge AXUIElementRef)w;
+        break;
+      }
+    }
+    if (!found && ws.count == 1) found = (__bridge AXUIElementRef)ws[0];
+    if (found) CFRetain(found);
+    CFRelease(wins);
+  }
+  CFRelease(app);
+  return found;
+}
+
+static int printPrompts(NSString *shotDir) {
+  NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+  NSMutableArray *out = [NSMutableArray array];
+  for (NSDictionary *w in all) {
+    NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
+    pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+    long layer = [w[(id)kCGWindowLayer] longValue];
+    NSDictionary *b = w[(id)kCGWindowBounds];
+    if ([b[@"Height"] doubleValue] < 40) continue;
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+    proc_pidpath(pid, path, sizeof path);
+    NSString *exe = @(path);
+    BOOL listed = [promptOwners() containsObject:owner];
+    BOOL systemModal = layer == kCGModalPanelWindowLevel && [exe hasPrefix:@"/System/"];
+    if (!listed && !systemModal) continue;
+    NSMutableArray *texts = [NSMutableArray array], *buttons = [NSMutableArray array];
+    AXUIElementRef ax = axWindow(pid, b);
+    if (ax) {
+      collect(ax, texts, buttons, 0);
+      CFRelease(ax);
+    }
+    NSMutableDictionary *p = [@{
+      @"owner" : owner,
+      @"pid" : @(pid),
+      @"executable" : exe,
+      @"window" : w[(id)kCGWindowNumber] ?: @0,
+      @"layer" : @(layer),
+      @"bounds" : @[ b[@"X"] ?: @0, b[@"Y"] ?: @0, b[@"Width"] ?: @0, b[@"Height"] ?: @0 ],
+      @"texts" : texts,
+      @"buttons" : buttons,
+    } mutableCopy];
+    if (shotDir.length) {
+      NSString *png = [shotDir stringByAppendingPathComponent:[NSString stringWithFormat:@"prompt-%@-%@.png", w[(id)kCGWindowNumber],
+                                                                                         @((long)NSDate.date.timeIntervalSince1970)]];
+      NSTask *t = [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/usr/sbin/screencapture"]
+                                              arguments:@[ @"-x", @"-o", [NSString stringWithFormat:@"-l%@", w[(id)kCGWindowNumber]], png ]
+                                                  error:nil
+                                     terminationHandler:nil];
+      [t waitUntilExit];
+      if (t.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:png]) p[@"screenshot"] = png;
+    }
+    [out addObject:p];
+  }
+  printJSON(@{@"prompts" : out, @"screen_recording" : CGPreflightScreenCaptureAccess() ? @YES : @NO, @"accessibility" : AXIsProcessTrusted() ? @YES : @NO});
   return 0;
 }
 
@@ -280,8 +448,15 @@ int main(int argc, const char *argv[]) {
       AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
       return printStatus();
     }
+    if (argc > 1 && (strcmp(argv[1], "netstatus") == 0 || strcmp(argv[1], "request-net") == 0)) {
+      NSMutableDictionary *st = status();
+      st[@"local_network"] = localNetwork(strcmp(argv[1], "request-net") == 0 ? 5.0 : 2.5);
+      printJSON(st);
+      return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "prompts") == 0) return printPrompts(argc > 2 ? @(argv[2]) : nil);
     if (argc > 1) {
-      fprintf(stderr, "usage: outboard-agent [status|request]\n");
+      fprintf(stderr, "usage: outboard-agent [status|request|netstatus|request-net|prompts [DIR]]\n");
       return 2;
     }
     return supervise();

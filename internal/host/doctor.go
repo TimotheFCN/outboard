@@ -183,6 +183,9 @@ func Doctor(ctx context.Context, root mac.Root, screenshot bool) *Report {
 	for _, c := range displayChecks(root) {
 		r.add(c)
 	}
+	if managesDisplay(root) && agentRunning(root) {
+		r.add(dialogsCheck(root))
+	}
 	if screenshot && qerr == nil {
 		r.add(screenshotCheck(ctx, root))
 		if managesDisplay(root) {
