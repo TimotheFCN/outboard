@@ -1,9 +1,9 @@
 ---
 name: webkit-safari
-description: Check a web app in WebKit and in real Safari from Linux. Fast checks run with Playwright WebKit on Linux; macOS WebKit and real Safari run on the shared Mac through outboard, with screenshots pulled back. Use when a change may behave differently in Safari (CSS, layout, fonts, form controls, date inputs, Apple Pay, storage), or when asked to verify a page in Safari.
+description: Check a web app in WebKit, in real Safari and in iOS Safari from Linux. Fast checks run with Playwright WebKit on Linux; macOS WebKit and real Safari run on the shared Mac through outboard, with screenshots pulled back; iOS Safari runs in a Simlock simulator driven with T3's device tools (touch gestures, phone layouts, bottom sheets). Use when a change may behave differently in Safari or on an iPhone (CSS, layout, fonts, form controls, date inputs, touch, Apple Pay, storage), or when asked to verify a page in Safari or iOS Safari.
 ---
 
-# WebKit and real Safari
+# WebKit, Safari and iOS Safari
 
 Go up the tiers only as far as you need. Wall times were measured from codebox-01, warm:
 
@@ -12,6 +12,7 @@ Go up the tiers only as far as you need. Wall times were measured from codebox-0
 | 1 | Linux | Playwright WebKit (GTK port) | 1.1–1.4 s per run | most checks: layout, JS, CSS support |
 | 2 | Mac, `light` lane | Playwright WebKit (macOS port) | 2.4–3.5 s per run | macOS fonts and text rendering, the project's Playwright suite on macOS |
 | 3 | Mac, `gui` lane | real Safari via `safaridriver` | 1.4–2.5 s per page | "does it work in Safari", Safari-only APIs, final visual check |
+| 4 | Mac, Simlock simulator | iOS Safari via T3's device tools | 30–75 s to lease, then seconds per step | touch gestures, iPhone layout, the on-screen keyboard |
 
 Read `mac-build` first for lanes, `wait` and the exit codes.
 
@@ -66,6 +67,38 @@ outboard --json forward 5173 > /tmp/forward-5173.jsonl &    # Mac localhost:5173
 Point Safari at `localhost`, not at your Linux hostname. The tunnel works whatever the tailnet ACLs allow, and `localhost` is a secure context (service workers, `crypto.subtle`), as on your machine.
 
 **Your own WebDriver client.** A project with WebdriverIO or Selenium can run its suite in the gui lane the same way: start `safaridriver -p 4444` in the job, point the client at it, and set `browserName: safari`.
+
+## Tier 4: iOS Safari in a simulator
+
+For what only a phone shows: touch drags, bottom sheets, the keyboard, Safari's bars. Tested 2026-12-05 on iOS 27.2 (iPhone 17) from codebox-01.
+
+**Run it in a fresh subagent when your context is large.** Each device step is a model call that re-reads your whole context, and the screenshots stay in it. A 5-minute iOS check from a 250k-token session took 19 calls and read 4.6M cached tokens; the steps themselves (14 screenshots, snapshots, output) added only about 55k. Started from a short brief, the same check reads about 0.6M. So once your context is past about 100k tokens, hand the check to a fresh subagent and give it everything, since it starts with nothing:
+- the URL to open, and how to sign in (the app's dev sign-in deep link if it has one);
+- the exact steps and gestures, and what counts as pass or fail;
+- the device's `hostId` and `id` if you already hold a lease (it calls `device_open` itself), or else let it lease one;
+- what to send back: a verdict per step, anything unexpected, and 2 or 3 screenshot paths, not every screenshot.
+
+**Lease and open.** Lease a simulator as in `ios-app` §2 (`device_list`, then `device_open` on the `codebox-macbook` Simlock host); `AD` is the wrapper it returns. Safari is preinstalled:
+
+```sh
+$AD open com.apple.mobilesafari "https://<a URL the Mac can reach>/page"
+$AD screenshot shots/ios-1.png              # 402×874 points on an iPhone 17; or device_screenshot to look
+```
+
+- The simulator uses the Mac's network. An https dev URL on the tailnet works. `localhost` behind `outboard forward` (tier 3) should work too, but hasn't been tried from the simulator yet.
+- Run `open` again to go to another page. The sign-in survives for the whole lease, so sign in once.
+
+**Drive.**
+- Tap: `$AD press <x> <y>` in points, read off a screenshot. `snapshot -i` works, but in Safari it falls back to XCTest and mixes Safari's own controls and the keyboard in with the page, so coordinates from a screenshot are often quicker.
+- Drag: `$AD gesture pan <x> <y> <dx> <dy> <ms>`. For example, `gesture pan 200 520 0 -300 500` drags up 300 points in half a second. `$AD help gestures` lists the rest.
+- Type: `$AD fill <ref> "text"`.
+- Done: `device_close` with `shutdown: true`.
+
+**Limits.**
+- No page access: agent-device sees the accessibility tree, not the DOM, and runs no JavaScript in the page. For DOM state, computed styles or measurements, use tier 1 or 2 with touch emulation (`hasTouch: true`), and keep tier 4 for what the phone itself shows.
+- No keyboard shortcuts: a dev panel opened with a key chord can't be reached. Use a sign-in URL, or tap the panel's on-screen badge.
+- Safari tints its top and bottom bars from the page. A tint left behind after an overlay closes is Safari, not necessarily your page: check that the DOM is clean in tier 1 before chasing it.
+- No Android here: the Simlock pool has no Android devices.
 
 ## Which engine am I looking at?
 

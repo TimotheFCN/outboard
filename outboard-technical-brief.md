@@ -92,7 +92,7 @@ Keep the layout flat and easy to navigate:
   - `ios-expo` (native builds, simulator handoff, Linux-computed Expo cache key `fingerprint + Xcode + config + arch`, per-worktree Metro ports)
   - `mac-build` (offloading Xcode/Swift/macOS tasks, `DEVELOPER_DIR`, patches)
   - `macos-gpui` (building, launching, and visually verifying GPUI apps via Peekaboo in the `gui` lane)
-  - `webkit-safari` (Linux WebKit → macOS WebKit → `gui`-lane real Safari)
+  - `webkit-safari` (Linux WebKit → macOS WebKit → `gui`-lane real Safari → iOS Safari in a Simlock simulator)
 - `docs/t3-code.md` — concise T3 Code onboarding and device-host setup
 
 ---

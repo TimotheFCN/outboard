@@ -95,7 +95,7 @@ Keep the folders whole: `webkit-safari` and `macos-app` ship a script next to th
 | [`ios-expo`](../skills/ios-expo/SKILL.md) | native and Expo dev-client builds, Metro over `outboard forward`, installing into a Simlock simulator |
 | [`ios-app`](../skills/ios-app/SKILL.md) | native iOS apps: simulator builds, a Simlock lease, install, pre-granted permissions, screenshots and taps |
 | [`macos-app`](../skills/macos-app/SKILL.md) | building, launching, capturing and driving a native macOS app (SwiftUI/AppKit, GPUI/Rust), menu bar apps included, in the gui lane; permission dialogs; signing |
-| [`webkit-safari`](../skills/webkit-safari/SKILL.md) | Playwright WebKit on Linux and on the Mac, and real Safari in the gui lane |
+| [`webkit-safari`](../skills/webkit-safari/SKILL.md) | Playwright WebKit on Linux and on the Mac, real Safari in the gui lane, and iOS Safari in a Simlock simulator |
 
 ## 5. Smoke test (Linux)
 

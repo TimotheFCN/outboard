@@ -84,7 +84,9 @@ To drive the UI (open a view, load fixtures), prefer the app's own flags or env 
 
 ## 3. Drive the UI (gui lane, agent-device)
 
-agent-device drives macOS apps, menu bar extras included. Run each call as a gui-lane job, so it acts as Outboard (already allowed) and never as your own session:
+agent-device drives macOS apps, menu bar extras included. Run each call as a gui-lane job, so it acts as Outboard (already allowed) and never as your own session.
+
+A long click-and-look loop is cheaper in a fresh subagent: each step re-reads your whole context, screenshots included. Past about 100k tokens, brief one with the steps and what passes, and ask for a verdict and 2 or 3 screenshot paths back.
 
 ```sh
 gui() { outboard run --lane gui --host --wait 2m -- "$@"; }

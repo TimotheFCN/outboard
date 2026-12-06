@@ -62,6 +62,7 @@ $AD open com.example.app
 - `$AD snapshot -i` lists controls with refs; `press <ref> --settle` taps and reports what changed; `fill <ref> "text"` types. `snapshot -i` can miss controls in debug builds; tap by coordinates from a screenshot then.
 - After a rebuild: install again and `open --relaunch`. The lease, its grants and the app's data survive.
 - Done: `device_close` with `shutdown: true` (returns the clone to the pool, wiped).
+- **A long session drives the device through a subagent.** Every step re-reads your whole context, and the screenshots stay in it: from a 250k-token session, 19 steps read 4.6M cached tokens. Past about 100k tokens, give a fresh subagent a complete brief (the steps, what passes, the `hostId` and device `id` of your lease for its own `device_open`) and ask for a verdict and 2 or 3 screenshot paths back.
 
 ## Pitfalls
 
