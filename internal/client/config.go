@@ -1,5 +1,5 @@
-// Package client is the Linux half of outboard: configuration, the SSH
-// transport, git-aware file listing, rsync, and patch application.
+// Package client is the end of outboard that agents call, on Linux or on the
+// Mac itself.
 package client
 
 import (
@@ -13,94 +13,71 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"outboard/internal/proto"
 )
 
-// Config is ~/.config/outboard/config.json (override: OUTBOARD_CONFIG).
+// Config is ~/.config/outboard/config.json, written by `outboard setup HOST`.
 type Config struct {
-	// Host is the SSH destination of the Mac agent account, e.g.
-	// "agent@codebox-macbook". OUTBOARD_HOST overrides it.
-	Host string `json:"host"`
-	// RemoteRoot is the Mac state root; empty means $HOME/.outboard.
-	RemoteRoot string `json:"remote_root,omitempty"`
-	// SSHOptions are extra `ssh -o` style arguments, e.g. ["-p", "2222"].
-	SSHOptions []string `json:"ssh_options,omitempty"`
-	// Local runs the Mac side on this machine (developing on the Mac).
-	Local bool `json:"local,omitempty"`
-
-	dir string
+	Host string `json:"host"`           // an SSH destination; OUTBOARD_HOST overrides it
+	Root string `json:"root,omitempty"` // OUTBOARD_HOME on the Mac, when not ~/.outboard
 }
 
 func configDir() string {
-	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-		return filepath.Join(d, "outboard")
+	if d := os.Getenv("OUTBOARD_CONFIG"); d != "" {
+		return d
 	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".config", "outboard")
+	d, _ := os.UserHomeDir()
+	return filepath.Join(d, ".config", "outboard")
 }
 
 func LoadConfig() (*Config, error) {
-	path := os.Getenv("OUTBOARD_CONFIG")
-	if path == "" {
-		path = filepath.Join(configDir(), "config.json")
-	}
-	c := &Config{dir: filepath.Dir(path)}
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
+	c := &Config{}
+	b, err := os.ReadFile(filepath.Join(configDir(), "config.json"))
 	if err == nil {
-		if err := json.Unmarshal(b, c); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
+		err = json.Unmarshal(b, c)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s/config.json: %w", configDir(), err)
 	}
 	if h := os.Getenv("OUTBOARD_HOST"); h != "" {
 		c.Host = h
 	}
-	if os.Getenv("OUTBOARD_LOCAL") == "1" {
-		c.Local = true
-	}
-	// On the Mac itself (a human at the agent account running `outboard
-	// setup --permissions`), the host is this machine.
-	if c.Host == "" && !c.Local && runtime.GOOS == "darwin" {
-		c.Local = true
-	}
-	if c.Host == "" && !c.Local {
-		return nil, fmt.Errorf("no Mac configured: set \"host\" in %s or OUTBOARD_HOST", path)
+	if c.Host == "" && runtime.GOOS != "darwin" {
+		return nil, proto.Errorf(proto.Usage, "no Mac yet: run `outboard setup <user>@<mac>`")
 	}
 	return c, nil
 }
 
-var safeID = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-
-// ClientID is a persistent random identity for this Linux machine (not its
-// hostname: hostnames get reused and renamed). Workspaces are keyed by
-// (client ID, canonical worktree path).
-func (c *Config) ClientID() (string, error) {
-	if id := os.Getenv("OUTBOARD_CLIENT_ID"); id != "" {
-		return id, nil
+func (c *Config) Save() error {
+	b, _ := json.Marshal(Config{Host: c.Host, Root: c.Root})
+	if err := os.MkdirAll(configDir(), 0o700); err != nil {
+		return err
 	}
-	p := filepath.Join(c.dir, "client-id")
+	return os.WriteFile(filepath.Join(configDir(), "config.json"), append(b, '\n'), 0o600)
+}
+
+// clientID names this machine on the Mac: its hostname, and a random part
+// because hostnames get reused.
+func clientID() (string, error) {
+	p := filepath.Join(configDir(), "client-id")
 	if b, err := os.ReadFile(p); err == nil {
 		return strings.TrimSpace(string(b)), nil
 	}
 	host, _ := os.Hostname()
-	host = safeID.ReplaceAllString(strings.Split(host, ".")[0], "-")
-	if len(host) > 24 {
-		host = host[:24]
-	}
-	host = strings.Trim(host, "-.")
+	host = regexp.MustCompile(`[^A-Za-z0-9-]+`).ReplaceAllString(strings.Split(host, ".")[0], "-")
+	host = strings.Trim(host[:min(len(host), 24)], "-")
 	if host == "" {
 		host = "client"
 	}
 	b := make([]byte, 4)
 	rand.Read(b)
 	id := host + "-" + hex.EncodeToString(b)
-	if err := os.MkdirAll(c.dir, 0o700); err != nil {
+	if err := os.MkdirAll(configDir(), 0o700); err != nil {
 		return "", err
 	}
-	// O_EXCL: two concurrent first runs must agree on one id.
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, os.ErrExist) {
+	if errors.Is(err, os.ErrExist) { // two first runs at once must agree
 		b, err := os.ReadFile(p)
 		return strings.TrimSpace(string(b)), err
 	}
@@ -112,29 +89,22 @@ func (c *Config) ClientID() (string, error) {
 	return id, err
 }
 
-// RepoConfig is the optional .outboard.json at the worktree root.
+// RepoConfig is the optional .outboard.json at a worktree's root.
 type RepoConfig struct {
-	// Xcode pins the Xcode version for jobs of this repo ("26.1").
-	Xcode string `json:"xcode,omitempty"`
-	// Include opts ignored files into sync (e.g. ".env.ios"). They are
-	// synced but never snapshotted or patched back.
-	Include []string `json:"include,omitempty"`
-	// Exclude drops files from sync even if tracked (large assets).
-	Exclude []string `json:"exclude,omitempty"`
-	// Lane is the default lane for `run` in this repo.
-	Lane string `json:"lane,omitempty"`
+	Include []string `json:"include,omitempty"` // ignored files to copy anyway, e.g. ".env.ios"
+	Exclude []string `json:"exclude,omitempty"` // files not to copy
 }
 
-func LoadRepoConfig(worktree string) (*RepoConfig, error) {
+func loadRepoConfig(root string) (*RepoConfig, error) {
 	var rc RepoConfig
-	b, err := os.ReadFile(filepath.Join(worktree, ".outboard.json"))
+	b, err := os.ReadFile(filepath.Join(root, ".outboard.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return &rc, nil
 	}
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = json.Unmarshal(b, &rc)
 	}
-	if err := json.Unmarshal(b, &rc); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf(".outboard.json: %w", err)
 	}
 	return &rc, nil

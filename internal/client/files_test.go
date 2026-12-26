@@ -51,9 +51,6 @@ func TestListFiles(t *testing.T) {
 	if !reflect.DeepEqual(l.Files, want) {
 		t.Errorf("files = %v, want %v", l.Files, want)
 	}
-	if !reflect.DeepEqual(l.OptIn, []string{".env.ios"}) {
-		t.Errorf("opt-in = %v", l.OptIn)
-	}
 	skipped := map[string]bool{}
 	for _, s := range l.Skipped {
 		skipped[s.Path] = true

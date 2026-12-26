@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Worktree is a resolved Linux worktree.
+// Worktree is a git worktree on this machine.
 type Worktree struct {
 	Root   string // canonical absolute path (symlinks resolved)
 	RepoID string // root commit, used to seed fresh copies from siblings
@@ -21,8 +21,11 @@ type Worktree struct {
 // FindWorktree resolves the git top-level containing dir.
 func FindWorktree(dir string) (*Worktree, error) {
 	out, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil && strings.Contains(err.Error(), "not a git repository (or any") {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%s is not inside a git worktree: %w", dir, err)
+		return nil, err
 	}
 	root, err := filepath.EvalSymlinks(strings.TrimSpace(out))
 	if err != nil {
@@ -69,16 +72,12 @@ func gitZ(dir string, args ...string) ([]string, error) {
 
 // Listing is what gets synced.
 type Listing struct {
-	Files    []string `json:"-"`
-	OptIn    []string `json:"opt_in,omitempty"`
-	Skipped  []Skip   `json:"skipped,omitempty"`
-	CaseDups []string `json:"case_collisions,omitempty"`
+	Files    []string
+	Skipped  []Skip
+	CaseDups []string
 }
 
-type Skip struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
-}
+type Skip struct{ Path, Reason string }
 
 // ListFiles returns tracked files plus untracked files git does not ignore
 // (so .env and other ignored secrets never sync by default), recursing into
@@ -99,15 +98,10 @@ func ListFiles(root string, rc *RepoConfig) (*Listing, error) {
 		for _, p := range ignored {
 			if !seen[p] && matchAny(inc, p) {
 				seen[p] = true
-				l.OptIn = append(l.OptIn, p)
 			}
 		}
 	}
 	exc := compileGlobs(rc.Exclude)
-	optIn := map[string]bool{}
-	for _, p := range l.OptIn {
-		optIn[p] = true
-	}
 	for p := range seen {
 		if matchAny(exc, p) {
 			continue
@@ -116,17 +110,11 @@ func ListFiles(root string, rc *RepoConfig) (*Listing, error) {
 			if reason != "missing" { // deleted-but-tracked files just vanish on the Mac
 				l.Skipped = append(l.Skipped, Skip{p, reason})
 			}
-			delete(optIn, p)
 			continue
 		}
 		l.Files = append(l.Files, p)
 	}
-	l.OptIn = l.OptIn[:0]
-	for p := range optIn {
-		l.OptIn = append(l.OptIn, p)
-	}
 	sort.Strings(l.Files)
-	sort.Strings(l.OptIn)
 	sort.Slice(l.Skipped, func(i, j int) bool { return l.Skipped[i].Path < l.Skipped[j].Path })
 	l.CaseDups = caseCollisions(l.Files)
 	return l, nil

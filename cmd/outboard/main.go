@@ -1,5 +1,4 @@
-// Command outboard turns a spare Mac into a shared build and test host for
-// coding agents working from Linux. See README.md.
+// Command outboard lets coding agents share a Mac. See README.md.
 package main
 
 import (
@@ -9,5 +8,5 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Main(os.Args[1:]))
+	os.Exit(cli.Main(os.Args))
 }

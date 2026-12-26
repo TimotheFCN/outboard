@@ -1,28 +1,23 @@
-# Dirty trees get a hash of the Go sources: the Mac keeps one binary per
-# version, so two different dirty builds must never share a version string.
+# A client needs both programs side by side: its own, and the Mac's, which it
+# uploads on first contact. Two different builds never share a version, because
+# the Mac keeps one program per version (scripts/version.sh).
 VERSION ?= $(shell scripts/version.sh)
-LDFLAGS := -s -w -X outboard/internal/proto.Version=$(VERSION)
 GO      ?= go
-export CGO_ENABLED=0
+BUILD    = CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w -X outboard/internal/proto.Version=$(VERSION)'
+ARCH    ?= $(shell $(GO) env GOARCH)
+DIR     ?= $(HOME)/.local/share/outboard
 
-.PHONY: build dist test e2e clean-dist
+.PHONY: build install test
 
 build:
-	$(GO) build -ldflags '$(LDFLAGS)' -o bin/outboard ./cmd/outboard
+	GOOS=linux GOARCH=$(ARCH) $(BUILD) -o dist/outboard ./cmd/outboard
+	GOOS=darwin GOARCH=arm64 $(BUILD) -o dist/outboard-darwin-arm64 ./cmd/outboard
 
-# A Linux release directory holds both binaries: the client auto-installs
-# outboard-darwin-arm64 on the Mac under bin/$(VERSION)/ on first contact.
-dist:
-	GOOS=linux  GOARCH=amd64 $(GO) build -ldflags '$(LDFLAGS)' -o dist/linux-amd64/outboard ./cmd/outboard
-	GOOS=linux  GOARCH=arm64 $(GO) build -ldflags '$(LDFLAGS)' -o dist/linux-arm64/outboard ./cmd/outboard
-	GOOS=darwin GOARCH=arm64 $(GO) build -ldflags '$(LDFLAGS)' -o dist/darwin-arm64/outboard ./cmd/outboard
-	cp dist/darwin-arm64/outboard dist/linux-amd64/outboard-darwin-arm64
-	cp dist/darwin-arm64/outboard dist/linux-arm64/outboard-darwin-arm64
+# On Linux, then `outboard setup` to bring the Mac to the same version.
+install: build
+	install -D -t $(DIR) dist/outboard dist/outboard-darwin-arm64
+	mkdir -p $(HOME)/.local/bin && ln -sf $(DIR)/outboard $(HOME)/.local/bin/outboard
 
 test:
-	$(GO) vet ./...
+	$(GO) vet ./... && GOOS=darwin GOARCH=arm64 $(GO) vet ./...
 	$(GO) test ./...
-
-# Real Mac side through the local transport, isolated OUTBOARD_HOME (macOS only).
-e2e:
-	scripts/e2e-local.sh
