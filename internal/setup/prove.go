@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +104,8 @@ func (s *onMac) proveT3() (string, error) {
 		return "", err
 	}
 	defer run(time.Minute, t3(), "project", "remove", "--force", dir)
-	out, err := run(5*time.Minute, t3(), "thread", "start", "--wait", dir, "Run `screencapture -x screen.png && echo ready` in this folder, then reply with only what it printed.")
+	args := append([]string{"thread", "start", "--wait"}, t3Agent()...)
+	out, err := run(5*time.Minute, t3(), append(args, dir, "Run `screencapture -x screen.png && echo ready` in this folder, then reply with only what it printed.")...)
 	if err != nil {
 		return "", err
 	}
@@ -111,6 +113,34 @@ func (s *onMac) proveT3() (string, error) {
 		return "", fmt.Errorf("the agent took no screenshot: %s", last(out))
 	}
 	return "", write(s.root.Path("run", "t3-proved"), "")
+}
+
+// t3Agent names an agent that is signed in, and its default model: a new
+// project has none. T3 keeps what it knows about each in a file.
+func t3Agent() []string {
+	caches := filepath.Join(mac.Home(), ".t3/caches")
+	files, _ := filepath.Glob(caches + "/*.json")
+	for _, f := range append([]string{caches + "/claudeAgent.json", caches + "/codex.json"}, files...) {
+		var a struct {
+			InstanceID string
+			Enabled    bool
+			Auth       struct{ Status string }
+			Models     []struct {
+				Slug      string
+				IsDefault bool
+			}
+		}
+		b, _ := os.ReadFile(f)
+		if json.Unmarshal(b, &a) != nil || !a.Enabled || a.Auth.Status != "authenticated" {
+			continue
+		}
+		for _, m := range a.Models {
+			if m.IsDefault {
+				return []string{"--provider", a.InstanceID, "--model", m.Slug}
+			}
+		}
+	}
+	return nil
 }
 
 // proveSimulator uses a throwaway simulator of its own.

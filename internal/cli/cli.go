@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +63,13 @@ func Main(args []string) int {
 	if args[0] == "mac" { // the Mac's end; see package proto
 		return macMain(args[1:])
 	}
-	code, err := command(args[0], args[1:])
+	ctx, stop := client.Interruptible()
+	defer stop()
+	code, err := command(ctx, args[0], args[1:])
+	if err != nil && ctx.Err() != nil {
+		fmt.Fprintln(os.Stderr, "outboard: interrupted; `outboard status` shows what runs on the Mac")
+		return 130
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "outboard:", proto.AsError(err))
 		return 255
@@ -89,12 +96,10 @@ func macMain(args []string) int {
 	return 255
 }
 
-func command(name string, args []string) (int, error) {
+func command(ctx context.Context, name string, args []string) (int, error) {
 	bad := func(format string, a ...any) (int, error) {
 		return 0, &proto.Error{Code: proto.Usage, Message: fmt.Sprintf(format, a...), Hint: "`outboard help` shows how"}
 	}
-	ctx, stop := client.Interruptible()
-	defer stop()
 	if name == "setup" {
 		return 0, setup.Client(ctx, args)
 	}

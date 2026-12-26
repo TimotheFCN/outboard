@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -294,15 +295,34 @@ func TestJobs(t *testing.T) {
 	}
 
 	// A client that goes away leaves the job running.
-	c, _, errb := w.cmd("run", "--no-sync", "sleep 1; echo finished")
+	c, _, errb := w.cmd("run", "--no-sync", "echo begun; sleep 1; echo finished")
+	c.Stdout = nil
+	begun, _ := c.StdoutPipe()
 	c.Start()
-	time.Sleep(500 * time.Millisecond)
+	begun.Read(make([]byte, 6))
 	c.Process.Signal(os.Interrupt)
 	if err := c.Wait(); code(err) != 130 || !strings.Contains(errb.String(), "keeps running") {
 		t.Fatalf("%v %s", err, errb)
 	}
 	out, _ = w.run(0, "logs")
-	equal(t, "after the interruption", out, "finished\n")
+	equal(t, "after the interruption", out, "begun\nfinished\n")
+
+	// One that goes away before the Mac answered says so.
+	slow := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(slow, []byte("#!/bin/bash\ntouch $0.started; exec sleep 30\n"), 0o755)
+	c, _, errb = w.cmd("run", "--no-sync", "true")
+	c.Env = append(append([]string{}, w.env...), "PATH="+filepath.Dir(slow)+":"+os.Getenv("PATH"))
+	c.Start()
+	for i := 0; i < 500; i++ {
+		if _, err := os.Stat(slow + ".started"); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c.Process.Signal(os.Interrupt)
+	if err := c.Wait(); code(err) != 130 || !strings.Contains(errb.String(), "interrupted") {
+		t.Fatalf("%v %s", err, errb)
+	}
 
 	// `| head` ends it.
 	pipe := exec.Command("bash", "-c", w.bin+" run --no-sync 'while :; do echo y; done' | head -1")
@@ -325,15 +345,16 @@ func TestJobs(t *testing.T) {
 func TestScreen(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	first, _, _ := w.cmd("run", "--no-sync", "--screen", "sleep 1.5; date +%s%N")
-	var a bytes.Buffer
-	first.Stdout = &a
+	first, _, _ := w.cmd("run", "--no-sync", "--screen", "echo; sleep 1; date +%s%N")
+	first.Stdout = nil
+	pipe, _ := first.StdoutPipe()
 	first.Start()
-	time.Sleep(700 * time.Millisecond)
+	pipe.Read(make([]byte, 1)) // it has the screen now
 	out, errs := w.run(0, "run", "--no-sync", "--screen", "date +%s%N")
+	ended, _ := io.ReadAll(pipe)
 	first.Wait()
-	if a.String() == "" || out <= a.String() {
-		t.Fatalf("the second ran at %s, before the first ended at %s", out, a.String())
+	if len(ended) == 0 || out <= string(ended) {
+		t.Fatalf("the second ran at %s, before the first ended at %s", out, ended)
 	}
 	if !strings.Contains(errs, "waiting for the screen, held by job ") {
 		t.Fatalf("stderr: %q", errs)

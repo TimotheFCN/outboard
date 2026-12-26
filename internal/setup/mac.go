@@ -480,6 +480,12 @@ func (s *onMac) restartT3() error {
 	plist := mac.T3Plist()
 	_, _, err := s.root.RunJob(proto.Job{Argv: []string{fmt.Sprintf(
 		"launchctl bootout %s; for i in $(seq 100); do launchctl bootstrap gui/%d '%s' && exit; sleep 1; done; exit 1", domain(mac.T3Label), os.Getuid(), plist)}})
+	for i := 0; err == nil && i < 60; i++ { // it takes some seconds until it answers
+		if _, e := run(20*time.Second, t3(), "thread", "show", "none"); e == nil || !strings.Contains(e.Error(), "No running T3 Code server") {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	return err
 }
 
